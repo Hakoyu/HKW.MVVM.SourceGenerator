@@ -29,8 +29,8 @@ Roslyn 源生成器面向 `.NET Standard 2.0`，可由 Visual Studio 的编译�
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="HKW.MVVM" Version="0.2.0" />
-  <PackageReference Include="HKW.MVVM.SourceGenerator" Version="0.2.0" />
+  <PackageReference Include="HKW.MVVM" Version="0.2.1" />
+  <PackageReference Include="HKW.MVVM.SourceGenerator" Version="0.2.3" />
   <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" PrivateAssets="all" />
   <PackageReference Include="Fody" Version="6.9.3" PrivateAssets="all" />
 </ItemGroup>
@@ -46,18 +46,20 @@ Roslyn 源生成器面向 `.NET Standard 2.0`，可由 Visual Studio 的编译�
 
 ### 禁用 CommunityToolkit.Mvvm 的源生成器
 
-本项目复用了 `CommunityToolkit.Mvvm` 的特性和运行时类型，但会自行处理相关生成逻辑。为避免两个源生成器重复生成成员，需要在使用项目中移除 CommunityToolkit.Mvvm 的 Source Generator：
+本项目复用了 `CommunityToolkit.Mvvm` 的特性和运行时类型，但会自行处理相关生成逻辑。NuGet 包的 `buildTransitive` 目标会在 `CoreCompile` 前自动移除 CommunityToolkit.Mvvm 的 Source Generator，无需在使用项目中重复添加 Target。
+
+本包设置了 `<DevelopmentDependency>true</DevelopmentDependency>`。通过 `dotnet add package` 正常完成还原时，NuGet 会自动写入以下 PackageReference 元数据：
 
 ```xml
-<Target Name="DisableMvvmToolkitSourceGenerators" BeforeTargets="CoreCompile">
-  <ItemGroup>
-    <_MvvmToolkitAnalyzers
-      Include="@(Analyzer)"
-      Condition="$([System.String]::Copy('%(Analyzer.Filename)').Contains('CommunityToolkit.Mvvm.SourceGenerators'))" />
-    <Analyzer Remove="@(_MvvmToolkitAnalyzers)" />
-  </ItemGroup>
-</Target>
+<PackageReference Include="HKW.MVVM.SourceGenerator" Version="0.2.3">
+  <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+  <PrivateAssets>all</PrivateAssets>
+</PackageReference>
 ```
+
+Visual Studio 的 NuGet UI 会应用相同的开发依赖语义。安装或升级新版本后，如果还使用缓存中的旧包，可以清理项目的 `obj` 文件夹并删除对应的全局 NuGet 包缓存后重新还原。
+
+若只执行 `dotnet add package --no-restore`，NuGet 无法读取包元数据来推导这些属性，需要正常还原一次。
 
 ## 快速开始
 

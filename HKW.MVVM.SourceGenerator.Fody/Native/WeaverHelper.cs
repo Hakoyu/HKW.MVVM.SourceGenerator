@@ -15,25 +15,18 @@ internal static class WeaverHelper
         ModuleDefinition = moduleDefinition;
         Logger = logger;
 
-        MVVMToolkit = moduleDefinition
-            .AssemblyReferences.Where(x => x.Name == "CommunityToolkit.Mvvm")
-            .OrderByDescending(x => x.Version)
-            .FirstOrDefault();
-        if (MVVMToolkit is null)
+        var observableObject = findTypeDefinition(
+            "CommunityToolkit.Mvvm.ComponentModel.ObservableObject"
+        );
+        if (observableObject is null)
         {
             Logger.LogError(
-                $"Could not find assembly: CommunityToolkit.Mvvm in (\"{moduleDefinition.Name}\")"
+                "Could not find CommunityToolkit.Mvvm.ComponentModel.ObservableObject in the dependency graph."
             );
             return false;
         }
-        var toolkitAssembly = moduleDefinition.AssemblyResolver.Resolve(MVVMToolkit);
-
-        ObservableObject = toolkitAssembly.MainModule.GetType(
-            "CommunityToolkit.Mvvm.ComponentModel.ObservableObject"
-        )
-            ?? throw new WeaverException(
-                $"Could not find CommunityToolkit.Mvvm.ComponentModel.ObservableObject in {toolkitAssembly.Name.Name}."
-            );
+        ObservableObject = observableObject;
+        MVVMToolkit = observableObject.Module.Assembly.Name;
 
         Logger.LogInfo($"{MVVMToolkit.Name} {MVVMToolkit.Version}");
 
@@ -58,35 +51,29 @@ internal static class WeaverHelper
         }
         Logger.LogInfo($"{HKWMVVMSourceGenerator!.Name} {HKWMVVMSourceGenerator.Version}");
 
-        ObservablePropertyAttribute = ModuleDefinition.FindType(
-            "CommunityToolkit.Mvvm.ComponentModel",
-            "ObservablePropertyAttribute",
-            MVVMToolkit
-        ) ?? throw new WeaverException("ObservablePropertyAttribute is null");
+        ObservablePropertyAttribute = ModuleDefinition.ImportReference(
+            findTypeDefinition("CommunityToolkit.Mvvm.ComponentModel.ObservablePropertyAttribute")
+        );
 
-        NotifyPropertyChangeFromAttribute = ModuleDefinition.FindType(
-            "HKW.MVVM.SourceGenerator",
-            "NotifyPropertyChangeFromAttribute",
-            HKWMVVMSourceGenerator
-        ) ?? throw new WeaverException("NotifyPropertyChangeFromAttribute is null");
+        NotifyPropertyChangeFromAttribute = ModuleDefinition.ImportReference(
+            findTypeDefinition("HKW.MVVM.SourceGenerator.NotifyPropertyChangeFromAttribute")
+        );
 
         HKWMVVM = moduleDefinition
             .AssemblyReferences.Where(x => x.Name == "HKW.MVVM")
             .OrderByDescending(x => x.Version)
             .FirstOrDefault();
 
-        ObservableAsPropertyAttribute = ModuleDefinition.FindType(
-            "HKW.MVVM.SourceGenerator",
-            "ObservableAsPropertyAttribute",
-            HKWMVVMSourceGenerator
+        ObservableAsPropertyAttribute = ModuleDefinition.ImportReference(
+            findTypeDefinition("HKW.MVVM.SourceGenerator.ObservableAsPropertyAttribute")
         );
 
-        ObservableAsPropertyHelper = ModuleDefinition.FindType(
-            "HKW.MVVM",
-            "ObservableAsPropertyHelper`1",
-            HKWMVVM,
-            "T"
-        );
+        if (HKWMVVM is not null)
+        {
+            ObservableAsPropertyHelper = ModuleDefinition.ImportReference(
+                findTypeDefinition("HKW.MVVM.ObservableAsPropertyHelper`1")
+            );
+        }
 
         InitializeGeneratedCodeAttribute(ModuleDefinition, findTypeDefinition);
         return true;

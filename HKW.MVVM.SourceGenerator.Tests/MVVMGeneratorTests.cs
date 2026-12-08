@@ -89,6 +89,19 @@ public sealed class MVVMGeneratorTests
     }
 
     [TestMethod]
+    public void ObservableProperty_SupportsObservableObjectExBaseClass()
+    {
+        var model = new ObservableObjectExModel();
+        var changes = new List<string?>();
+        model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+        model.Value = 42;
+
+        Assert.AreEqual(42, model.Value);
+        CollectionAssert.Contains(changes, nameof(ObservableObjectExModel.Value));
+    }
+
+    [TestMethod]
     public void ObservableProperty_CancelChangingRaisesPropertyChanged()
     {
         var model = new TestModel { Name = "Steve" };
@@ -206,6 +219,12 @@ public partial class DerivedTestModel : AbstractViewModel
 }
 
 public abstract partial class AbstractViewModel : ObservableObject;
+
+public partial class ObservableObjectExModel : ObservableObjectEx
+{
+    [ObservableProperty]
+    public int Value { get; set; }
+}
 
 public partial class TestModel : ObservableObject
 {

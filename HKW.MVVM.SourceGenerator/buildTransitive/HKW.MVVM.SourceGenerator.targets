@@ -1,0 +1,11 @@
+<Project>
+  <Target Name="DisableMvvmToolkitSourceGenerators" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_MvvmToolkitAnalyzers
+        Include="@(Analyzer)"
+        Condition="$([System.String]::Copy('%(Analyzer.Filename)').Contains('CommunityToolkit.Mvvm.SourceGenerators'))"
+      />
+      <Analyzer Remove="@(_MvvmToolkitAnalyzers)" />
+    </ItemGroup>
+  </Target>
+</Project>
