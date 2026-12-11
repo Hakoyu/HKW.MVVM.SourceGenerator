@@ -41,6 +41,26 @@ public abstract class DIConfigurationBase
     }
 
     /// <summary>
+    /// 创建由源生成器实现的轻量服务提供程序
+    /// <para>生成器会重写此方法, 返回轻量服务提供程序</para>
+    /// </summary>
+    public virtual DIServiceProvider BuildServiceProvider() =>
+        BuildServiceProvider(new ServiceProviderOptions());
+
+    /// <summary>
+    /// 使用指定验证选项创建源生成的轻量服务提供程序
+    /// <para>生成器会重写此方法, 返回轻量服务提供程序</para>
+    /// </summary>
+    public virtual DIServiceProvider BuildServiceProvider(ServiceProviderOptions options)
+    {
+        if (options is null)
+            throw new ArgumentNullException(nameof(options));
+        throw new InvalidOperationException(
+            "The dependency injection source generator did not generate a service provider for this configuration."
+        );
+    }
+
+    /// <summary>
     /// 源生成专用检测方法
     /// </summary>
     protected abstract void Configure(IServiceCollection services);

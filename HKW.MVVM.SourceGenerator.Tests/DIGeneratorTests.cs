@@ -235,9 +235,14 @@ public sealed class DIGeneratorTests
     }
 
     [TestMethod]
-    public void ProviderRuntimeIsGeneratedIntoConsumerAssemblyWithAsyncDisposal()
+    public void ProviderRuntimeLivesInRuntimeAssemblyWithAsyncDisposal()
     {
-        Assert.AreSame(typeof(DIGeneratorTests).Assembly, typeof(DIServiceProvider).Assembly);
+        Assert.AreSame(typeof(DIConfigurationBase).Assembly, typeof(DIServiceProvider).Assembly);
+        Assert.AreSame(typeof(DIConfigurationBase).Assembly, typeof(DIServiceScope).Assembly);
+        Assert.AreSame(
+            typeof(DIConfigurationBase).Assembly,
+            typeof(HKW.MVVM.SourceGenerator.ServiceProviderOptions).Assembly
+        );
         Assert.IsTrue(typeof(IAsyncDisposable).IsAssignableFrom(typeof(DIServiceProvider)));
         Assert.IsTrue(typeof(IAsyncDisposable).IsAssignableFrom(typeof(DIServiceScope)));
 

@@ -51,17 +51,4 @@
     <!-- 项目分析器必须引用包, 否则 FileNotFoundException -->
     <Analyzer Include="$(PkgHKW_SourceGeneratorUtils)\lib\netstandard2.0\*.dll" />
   </ItemGroup>
-
-  <ItemGroup>
-    <Compile Remove="DI\DIServiceProvider.cs" />
-    <Compile Remove="DI\ServiceProviderOptions.cs" />
-    <EmbeddedResource
-      Include="DI\DIServiceProvider.cs"
-      LogicalName="HKW.MVVM.SourceGenerator.DIServiceProvider.cs"
-    />
-    <EmbeddedResource
-      Include="DI\ServiceProviderOptions.cs"
-      LogicalName="HKW.MVVM.SourceGenerator.ServiceProviderOptions.cs"
-    />
-  </ItemGroup>
 </Project>

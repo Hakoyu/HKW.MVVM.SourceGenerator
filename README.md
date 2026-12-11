@@ -25,12 +25,12 @@ MVVM：
 
 ## 安装
 
-Roslyn 源生成器面向 `.NET Standard 2.0`，可由 Visual Studio 的编译器宿主加载和调试。DI 轻量 Provider 会作为源码生成到使用方程序集。在需要使用生成器的应用或类库项目中添加以下包引用。版本号请根据实际发布版本调整：
+Roslyn 源生成器面向 `.NET Standard 2.0`，可由 Visual Studio 的编译器宿主加载和调试。`HKW.MVVM.SourceGenerator` 同时提供轻量运行时程序集（包含特性、`DIConfigurationBase` 与 `DIServiceProvider`），请不要为其设置 `PrivateAssets="all"`，以确保运行时程序集能正常传递到启动项目输出目录。在需要使用生成器的应用或类库项目中添加以下包引用，版本号请根据实际发布版本调整：
 
 ```xml
 <ItemGroup>
   <PackageReference Include="HKW.MVVM" Version="0.2.1" />
-  <PackageReference Include="HKW.MVVM.SourceGenerator" Version="0.2.3" />
+  <PackageReference Include="HKW.MVVM.SourceGenerator" Version="0.2.5" />
   <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" PrivateAssets="all" />
   <PackageReference Include="Fody" Version="6.9.3" PrivateAssets="all" />
 </ItemGroup>
@@ -47,19 +47,6 @@ Roslyn 源生成器面向 `.NET Standard 2.0`，可由 Visual Studio 的编译�
 ### 禁用 CommunityToolkit.Mvvm 的源生成器
 
 本项目复用了 `CommunityToolkit.Mvvm` 的特性和运行时类型，但会自行处理相关生成逻辑。NuGet 包的 `buildTransitive` 目标会在 `CoreCompile` 前自动移除 CommunityToolkit.Mvvm 的 Source Generator，无需在使用项目中重复添加 Target。
-
-本包设置了 `<DevelopmentDependency>true</DevelopmentDependency>`。通过 `dotnet add package` 正常完成还原时，NuGet 会自动写入以下 PackageReference 元数据：
-
-```xml
-<PackageReference Include="HKW.MVVM.SourceGenerator" Version="0.2.3">
-  <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-  <PrivateAssets>all</PrivateAssets>
-</PackageReference>
-```
-
-Visual Studio 的 NuGet UI 会应用相同的开发依赖语义。安装或升级新版本后，如果还使用缓存中的旧包，可以清理项目的 `obj` 文件夹并删除对应的全局 NuGet 包缓存后重新还原。
-
-若只执行 `dotnet add package --no-restore`，NuGet 无法读取包元数据来推导这些属性，需要正常还原一次。
 
 ## 快速开始
 
@@ -525,7 +512,7 @@ private void RegisterMVVM<TViewModel, TCache>()
 - Singleton 和 LazySingleton 都在首次解析时线程安全地创建一次，工厂返回的 `null` 也会被缓存；
 - 同一服务类型有多个实现时，单项解析返回最后一个注册，`IEnumerable<T>` 按声明顺序返回全部；显式注册的 `IEnumerable<T>` 优先，任意未注册的闭合 `IEnumerable<T>` 返回空数组；
 - Provider 内置提供 `IServiceProvider`、`IServiceScopeFactory` 和 `IServiceProviderIsService`；
-- Provider/scope 按创建逆序释放并按引用去重；使用方编译环境提供 `IAsyncDisposable` 时生成 `DisposeAsync()` 并优先异步释放，否则自动降级为仅同步 `IDisposable`；释放失败时仍会继续处理剩余服务并汇总多个异常；
+- Provider/scope 按创建逆序释放并按引用去重；同时实现 `IDisposable` 与 `IAsyncDisposable`，调用 `DisposeAsync()` 时优先异步释放；释放失败时仍会继续处理剩余服务并汇总多个异常；
 - Provider/scope 释放后继续解析会抛出 `ObjectDisposedException`，释放竞态中新创建的 disposable 会被立即释放，循环依赖会抛出包含依赖链的 `InvalidOperationException`。
 
 ### 构造函数选择
@@ -620,7 +607,7 @@ MVVM：
 ## 开发与验证
 
 - 仓库包含运行时库（`HKW.MVVM.SourceGenerator`）、Roslyn 源生成器（`HKW.MVVM.SourceGenerator.Generators`）、Fody weaver（`HKW.MVVM.SourceGenerator.Fody`）和测试项目（`HKW.MVVM.SourceGenerator.Tests`）。
-- 打包时，`HKW.MVVM.SourceGenerator` 将纯净的运行时程序集打入 `lib/netstandard2.0/`，将源生成器与辅助库打入 `analyzers/dotnet/cs/`，将 Fody weaver 打入 `weaver/`，避免将 Roslyn 编译期依赖带入运行时或 AOT 构建。
+- 打包时，`HKW.MVVM.SourceGenerator` 将纯净的运行时程序集打入 `lib/netstandard2.0/` 与 `lib/netstandard2.1/`，将源生成器与辅助库打入 `analyzers/dotnet/cs/`，将 Fody weaver 打入 `weaver/`，避免将 Roslyn 编译期依赖带入运行时或 AOT 构建。
 - 使用 `dotnet build HKW.MVVM.SourceGenerator` 即可编译运行时库、源生成器和 Fody weaver。
 - 完整解决方案支持 `dotnet build`，无需打开 Visual Studio 或禁用 Fody。在仓库根目录执行：
 

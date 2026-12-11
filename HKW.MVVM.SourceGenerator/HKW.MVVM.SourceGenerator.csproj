@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>netstandard2.0</TargetFramework>
-    <Version>0.2.4</Version>
+    <TargetFrameworks>netstandard2.0;netstandard2.1</TargetFrameworks>
+    <Version>0.2.5</Version>
     <Company>HKW</Company>
     <Authors>HKW</Authors>
     <PackageDescription>An source generator MVVM library, based on CommunityToolkit.Mvvm, using SourceGenerator and Fody for mixed source code generation.</PackageDescription>
@@ -14,7 +14,6 @@
     <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageId>HKW.MVVM.SourceGenerator</PackageId>
-    <DevelopmentDependency>true</DevelopmentDependency>
     <WeaverDirPath>..\HKW.MVVM.SourceGenerator.Fody\bin\$(Configuration)\</WeaverDirPath>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);IncludeGeneratorAnalyzers</TargetsForTfmSpecificContentInPackage>
@@ -78,7 +77,7 @@
     />
   </ItemGroup>
 
-  <Target Name="IncludeGeneratorAnalyzers">
+  <Target Name="IncludeGeneratorAnalyzers" Condition="'$(TargetFramework)' == 'netstandard2.0'">
     <PropertyGroup>
       <GeneratorAssemblyPath>..\HKW.MVVM.SourceGenerator.Generators\bin\$(Configuration)\netstandard2.0\HKW.MVVM.SourceGenerator.Generators.dll</GeneratorAssemblyPath>
     </PropertyGroup>
