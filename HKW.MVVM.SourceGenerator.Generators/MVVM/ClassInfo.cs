@@ -15,7 +15,7 @@ internal sealed class ClassInfo
     public ClassInfo(
         SourceProductionContext productionContext,
         Compilation compilation,
-        SyntaxTreeInfo syntaxTreeInfo,
+        SyntaxTree syntaxTree,
         ClassDeclarationSyntax declarationSyntax,
         INamedTypeSymbol classSymbol
     )
@@ -26,9 +26,7 @@ internal sealed class ClassInfo
         ClassSymbol = classSymbol;
         Name = classSymbol.Name;
         Namespace = classSymbol.ContainingNamespace.ToString();
-        Usings = (
-            (CompilationUnitSyntax)syntaxTreeInfo.SyntaxTree.GetRoot(CancellationToken.None)
-        ).Usings;
+        Usings = ((CompilationUnitSyntax)syntaxTree.GetRoot(CancellationToken.None)).Usings;
 
         // 分析所有成员
         foreach (var member in classSymbol.GetMembers())

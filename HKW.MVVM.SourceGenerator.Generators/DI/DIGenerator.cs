@@ -13,6 +13,9 @@ namespace HKW.MVVM.SourceGenerator;
 [Generator]
 internal sealed class DIGenerator : IIncrementalGenerator
 {
+    private static readonly GeneratorContext GeneratorContext =
+        GeneratorContext.ForType<DIGenerator>();
+
     private const string RegistrationsTypeName = "HKW.MVVM.SourceGenerator.DIConfigurationBase";
     private const string DICustomRegistrarAttributeName =
         "HKW.MVVM.SourceGenerator.DICustomServiceRegistrarAttribute";
@@ -496,7 +499,7 @@ internal sealed class DIGenerator : IIncrementalGenerator
         writer.WriteLine("{");
         writer.Indent++;
         writer.WriteLine("/// <inheritdoc/>");
-        writer.WriteLine(GeneratorHelper.GeneratedCodeAttributeName);
+        writer.WriteLine(GeneratorContext.GeneratedCodeAttributeName);
         writer.WriteLine(
             "public override global::Microsoft.Extensions.DependencyInjection.IServiceCollection Build("
         );
@@ -540,7 +543,7 @@ internal sealed class DIGenerator : IIncrementalGenerator
     )
     {
         writer.WriteLine("/// <inheritdoc/>");
-        writer.WriteLine(GeneratorHelper.GeneratedCodeAttributeName);
+        writer.WriteLine(GeneratorContext.GeneratedCodeAttributeName);
         writer.WriteLine(
             "public override global::HKW.MVVM.SourceGenerator.DIServiceProvider BuildServiceProvider()"
         );
@@ -549,7 +552,7 @@ internal sealed class DIGenerator : IIncrementalGenerator
         );
         writer.WriteLine();
         writer.WriteLine("/// <inheritdoc/>");
-        writer.WriteLine(GeneratorHelper.GeneratedCodeAttributeName);
+        writer.WriteLine(GeneratorContext.GeneratedCodeAttributeName);
         writer.WriteLine(
             "public override global::HKW.MVVM.SourceGenerator.DIServiceProvider BuildServiceProvider("
         );

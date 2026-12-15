@@ -42,13 +42,6 @@
       Version="5.12.0"
       PrivateAssets="all"
     />
-    <PackageReference
-      Include="HKW.SourceGeneratorUtils"
-      Version="0.2.3"
-      PrivateAssets="all"
-      GeneratePathProperty="true"
-    />
-    <!-- 项目分析器必须引用包, 否则 FileNotFoundException -->
-    <Analyzer Include="$(PkgHKW_SourceGeneratorUtils)\lib\netstandard2.0\*.dll" />
+    <PackageReference Include="HKW.SourceGeneratorUtils" Version="0.3.1" PrivateAssets="all" />
   </ItemGroup>
 </Project>

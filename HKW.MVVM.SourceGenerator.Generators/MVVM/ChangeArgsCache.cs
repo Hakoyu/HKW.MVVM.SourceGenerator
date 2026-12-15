@@ -69,7 +69,7 @@ internal sealed class ChangeArgsCache
         writer.WriteLine("{");
         writer.Indent++;
         foreach (var property in ChangingArgs.Values)
-            writer.WriteInfo(property);
+            writer.WriteInfo(property, MVVMGenerator.GeneratorContext);
         writer.Indent--;
         writer.WriteLine("}");
 
@@ -77,7 +77,7 @@ internal sealed class ChangeArgsCache
         writer.WriteLine("{");
         writer.Indent++;
         foreach (var property in ChangedArgs.Values)
-            writer.WriteInfo(property);
+            writer.WriteInfo(property, MVVMGenerator.GeneratorContext);
         writer.Indent--;
         writer.WriteLine("}");
 

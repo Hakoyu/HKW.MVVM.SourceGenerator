@@ -30,6 +30,9 @@ internal sealed class MVVMGenerator : IIncrementalGenerator
     public const string ObservableAsPropertyAttribute =
         "global::HKW.MVVM.SourceGenerator.ObservableAsPropertyAttribute";
 
+    public static GeneratorContext GeneratorContext { get; } =
+        GeneratorContext.ForType<MVVMGenerator>();
+
     public static string PropertyChangingEventArgs { get; } =
         typeof(PropertyChangingEventArgs).GetGlobalFullName();
     public static string PropertyChangedEventArgs { get; } =
@@ -59,7 +62,6 @@ internal sealed class MVVMGenerator : IIncrementalGenerator
             context.CompilationProvider.Combine(observableClasses),
             static (spc, input) =>
             {
-                GeneratorHelper.Initialize();
                 var changeArgsCache = new ChangeArgsCache(input.Left);
                 foreach (var syntaxTree in input.Right.Distinct())
                 {
@@ -79,7 +81,6 @@ internal sealed class MVVMGenerator : IIncrementalGenerator
     )
     {
         var semanticModel = compilation.GetSemanticModel(syntaxTree);
-        var syntaxTreeInfo = new SyntaxTreeInfo(syntaxTree, semanticModel);
         var declaredClasses = syntaxTree
             .GetRoot(CancellationToken.None)
             .DescendantNodesAndSelf()
@@ -87,7 +88,13 @@ internal sealed class MVVMGenerator : IIncrementalGenerator
         foreach (var declaredClass in declaredClasses)
         {
             if (
-                ClassValidator(productionContext, compilation, syntaxTreeInfo, declaredClass)
+                ClassValidator(
+                    productionContext,
+                    compilation,
+                    syntaxTree,
+                    semanticModel,
+                    declaredClass
+                )
                 is not ClassInfo classInfo
             )
                 continue;
@@ -106,13 +113,14 @@ internal sealed class MVVMGenerator : IIncrementalGenerator
     private static ClassInfo? ClassValidator(
         SourceProductionContext productionContext,
         Compilation compilation,
-        SyntaxTreeInfo syntaxTreeInfo,
+        SyntaxTree syntaxTree,
+        SemanticModel semanticModel,
         ClassDeclarationSyntax declaredClass
     )
     {
         var classSymbol = (INamedTypeSymbol)
             ModelExtensions.GetDeclaredSymbol(
-                syntaxTreeInfo.SemanticModel,
+                semanticModel,
                 declaredClass,
                 CancellationToken.None
             )!;
@@ -133,7 +141,7 @@ internal sealed class MVVMGenerator : IIncrementalGenerator
         var classInfo = new ClassInfo(
             productionContext,
             compilation,
-            syntaxTreeInfo,
+            syntaxTree,
             declaredClass,
             classSymbol
         );

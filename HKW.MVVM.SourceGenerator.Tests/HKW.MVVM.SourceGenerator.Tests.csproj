@@ -19,12 +19,6 @@
 
   <ItemGroup>
     <PackageReference Include="HKW.MVVM" Version="0.2.1" />
-    <PackageReference
-      Include="HKW.SourceGeneratorUtils"
-      Version="0.2.3"
-      GeneratePathProperty="true"
-    />
-    <Analyzer Include="$(PkgHKW_SourceGeneratorUtils)\lib\netstandard2.0\*.dll" />
     <ProjectReference Include="..\HKW.MVVM.SourceGenerator\HKW.MVVM.SourceGenerator.csproj" />
     <ProjectReference
       Include="..\HKW.MVVM.SourceGenerator.Generators\HKW.MVVM.SourceGenerator.Generators.csproj"

@@ -43,9 +43,9 @@ internal sealed class ClassSourceWriter
             "[global::HKW.MVVM.SourceGenerator.ReferenceType(typeof(global::HKW.MVVM.SourceGenerator.ReferenceTypeAttribute))]"
         );
         // 获取可访问性
-        var accessibility = _classInfo.DeclarationSyntax.Modifiers.GetAccessibility();
+        var accessibility = _classInfo.DeclarationSyntax.Modifiers.GetAccessibility().ToCode();
         writer.WriteLine(
-            $"{accessibility}{(_classInfo.ClassSymbol.IsAbstract ? " abstract" : string.Empty)} partial class {_classInfo.TypeName}"
+            $"{(string.IsNullOrEmpty(accessibility) ? string.Empty : accessibility + " ")}{(_classInfo.ClassSymbol.IsAbstract ? "abstract " : string.Empty)}partial class {_classInfo.TypeName}"
         );
         // 添加约束列表
         if (_classInfo.DeclarationSyntax.ConstraintClauses.Count > 0)
@@ -54,7 +54,7 @@ internal sealed class ClassSourceWriter
         writer.Indent++;
 
         foreach (var info in _classInfo.Members)
-            writer.WriteInfo(info);
+            writer.WriteInfo(info, MVVMGenerator.GeneratorContext);
         GenerateObservableObjectHelper(writer);
 
         writer.Indent--;
@@ -73,16 +73,16 @@ internal sealed class ClassSourceWriter
     {
         writer.WriteLine();
         writer.WriteLine("/// <inheritdoc/>");
-        writer.WriteLine(GeneratorHelper.GeneratedCodeAttribute);
+        writer.WriteLine(MVVMGenerator.GeneratorContext.GeneratedCodeAttributeName);
         writer.WriteLine($"protected sealed partial class {_classInfo.HelperObjectName}");
         writer.WriteLine("{");
         writer.Indent++;
         GenerateObservableObjectHelperCtor(writer);
-        writer.WriteLine(GeneratorHelper.GeneratedCodeAttribute);
-        writer.WriteLine(GeneratorHelper.DebuggerBrowsableNeverAttribute);
+        writer.WriteLine(MVVMGenerator.GeneratorContext.GeneratedCodeAttributeName);
+        writer.WriteLine(GeneratorHelper.DebuggerBrowsableNeverAttributeName);
         writer.WriteLine($"{_classInfo.FullTypeName} {ClassInfo.SourceName};");
         foreach (var info in _classInfo.HelperMembers)
-            writer.WriteInfo(info);
+            writer.WriteInfo(info, MVVMGenerator.GeneratorContext);
 
         writer.Indent--;
         writer.WriteLine("}");
@@ -91,7 +91,7 @@ internal sealed class ClassSourceWriter
     private void GenerateObservableObjectHelperCtor(IndentedTextWriter writer)
     {
         writer.WriteLine("/// <inheritdoc/>");
-        writer.WriteLine(GeneratorHelper.GeneratedCodeAttribute);
+        writer.WriteLine(MVVMGenerator.GeneratorContext.GeneratedCodeAttributeName);
 
         writer.WriteLine(
             $"public {_classInfo.HelperObjectName}({_classInfo.FullTypeName} {ClassInfo.SourceParamName})"
