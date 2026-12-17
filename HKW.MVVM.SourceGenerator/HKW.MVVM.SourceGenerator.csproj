@@ -1,30 +1,15 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFrameworks>netstandard2.0;netstandard2.1</TargetFrameworks>
-    <Version>0.2.5</Version>
-    <Company>HKW</Company>
-    <Authors>HKW</Authors>
     <PackageDescription>An source generator MVVM library, based on CommunityToolkit.Mvvm, using SourceGenerator and Fody for mixed source code generation.</PackageDescription>
     <PackageTags>MVVM;Observable;Fody;SourceGenerator;CommunityToolkit;</PackageTags>
-    <Nullable>enable</Nullable>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
-    <LangVersion>latest</LangVersion>
-    <ImplicitUsings>enable</ImplicitUsings>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageId>HKW.MVVM.SourceGenerator</PackageId>
     <WeaverDirPath>..\HKW.MVVM.SourceGenerator.Fody\bin\$(Configuration)\</WeaverDirPath>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);IncludeGeneratorAnalyzers</TargetsForTfmSpecificContentInPackage>
-  </PropertyGroup>
-
-  <PropertyGroup>
-    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
-    <Deterministic>true</Deterministic>
-    <PathMap Condition="'$(SolutionDir)' != ''">$(SolutionDir)=/_/</PathMap>
-    <PathMap Condition="'$(SolutionDir)' == ''"
-      >$(MSBuildProjectDirectory)=/_/$(AssemblyName)/</PathMap>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
@@ -49,7 +34,7 @@
   <ItemGroup>
     <PackageReference
       Include="Microsoft.Extensions.DependencyInjection.Abstractions"
-      Version="11.0.0"
+      Version="8.0.0"
     />
   </ItemGroup>
 

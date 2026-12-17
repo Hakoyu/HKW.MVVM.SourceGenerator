@@ -173,7 +173,7 @@ public abstract class DIConfigurationBase
         where T : class => services.AddSingleton(factory);
 
     /// <summary>
-    /// 源生成执行专用, 为 <see cref="RegisterScoped{TService, TImplementation}()"/> 执行单例服务注册
+    /// 源生成执行专用, 为 <see cref="RegisterSingleton{TService, TImplementation}()"/> 执行单例服务注册
     /// </summary>
     protected virtual void RegisterSingleton<TService, TImplementation>(
         IServiceCollection services,

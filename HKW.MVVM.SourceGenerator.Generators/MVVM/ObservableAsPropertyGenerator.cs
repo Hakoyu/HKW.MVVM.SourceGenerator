@@ -56,11 +56,11 @@ internal sealed class ObservableAsPropertyGenerator
             );
             return;
         }
-        if (getMethod.EndsWith(".Value;"))
+        if (getMethod.EndsWith(".Value;", StringComparison.Ordinal))
         {
             getMethod = getMethod.Substring(0, getMethod.Length - 7) + ";";
         }
-        else if (getMethod.EndsWith(".Value!;"))
+        else if (getMethod.EndsWith(".Value!;", StringComparison.Ordinal))
         {
             getMethod = getMethod.Substring(0, getMethod.Length - 8) + ";";
         }
@@ -74,9 +74,9 @@ internal sealed class ObservableAsPropertyGenerator
             );
             return;
         }
-        getMethod = getMethod.Replace("this", "_source");
-        var oaphType = $"ObservableAsPropertyHelper<{propertySymbol.Type.GetFullName()}>";
-        var oaphInitializaMethodName = propertySymbol.Name + "OAPHInitializa";
+        var propertyTypeName = propertySymbol.Type.GetGlobalFullName(includeNullability: true);
+        var oaphType = $"global::HKW.MVVM.ObservableAsPropertyHelper<{propertyTypeName}>";
+        var oaphInitializeMethodName = $"Initialize{propertySymbol.Name}OAPH";
         var field = "_" + propertySymbol.Name.FirstLetterToLower() + "OAPH";
 
         _classInfo.HelperMembers.Add(
@@ -87,13 +87,16 @@ internal sealed class ObservableAsPropertyGenerator
                 accessibility: Accessibility.Public
             )
         );
-        _classInfo.InitializeMembers.Add($"{field} = {oaphInitializaMethodName}();");
-        _classInfo.HelperMembers.Add(
+        // 将初始化方法生成在外层类自身, 保留原生 this 与外层成员访问, 避免字符串替换误伤
+        _classInfo.Members.Add(
             MVVMGeneratedMemberModel.CreateMethod(
                 oaphType,
-                oaphInitializaMethodName,
+                oaphInitializeMethodName,
                 new EquatableArray<string>(getMethod.SplitLine())
             )
+        );
+        _classInfo.InitializeMembers.Add(
+            $"{field} = {ClassInfo.SourceName}.{oaphInitializeMethodName}();"
         );
     }
 }

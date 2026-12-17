@@ -89,21 +89,21 @@ public partial class UserViewModel
             new RelayCommand(Save, () => IsNameValid));
 
     // 此字段由 Fody 生成, 用户无法使用
-	private string $Name = string.Empty;
+    private string $Name = string.Empty;
 
     // Fody 对 IL 进行重编织, 将 get 和 set 重定向到 $PropertyName 字段上
-	[ObservableProperty]
-	public string Name
-	{
-		get
-		{
-			return $Name;
-		}
-		set
-		{
-			UserViewModelObservableHelper.SetPropertyName(ref $Name, value);
-		}
-	}
+    [ObservableProperty]
+    public string Name
+    {
+        get
+        {
+            return $Name;
+        }
+        set
+        {
+            UserViewModelObservableHelper.SetPropertyName(ref $Name, value);
+        }
+    }
     partial void OnNameChanging(string oldValue, string newValue, ref bool cancel);
     partial void OnNameChanged(string oldValue, string newValue);
 
@@ -126,6 +126,7 @@ public partial class UserViewModel
         private void NotifyIsNameValidChanged()
         {
             _source.OnPropertyChanged("IsNameValid");
+            _saveCommand?.NotifyCanExecuteChanged();
         }
 
         public void SetPropertyName(ref string backingField, string newValue)
@@ -146,8 +147,8 @@ public partial class UserViewModel
             _source.OnPropertyChanging("Name");
             NotifyIsNameValidChanging();
             backingField = newValue;
-            _source.OnPropertyChanged("Name");
             _source.OnNameChanged(oldValue, newValue);
+            _source.OnPropertyChanged("Name");
             NotifyIsNameValidChanged();
         }
     }
@@ -156,7 +157,7 @@ public partial class UserViewModel
 
 ## 属性变更通知
 
-`[ObservableProperty]` 应用于带有 setter 的属性。对于下面的输入：
+`[ObservableProperty]` 应用于自动实现属性（必须同时具有 `get` 与 `set`）。对于下面的输入：
 
 ```csharp
 [ObservableProperty]
@@ -172,15 +173,19 @@ public void SetPropertyAge(ref int backingField, int newValue)
         return;
 
     var oldValue = backingField;
-    _source.OnPropertyChanging("Age");
     var cancel = false;
     _source.OnAgeChanging(oldValue, newValue, ref cancel);
     if (cancel)
+    {
+        // 取消赋值时触发一次 OnPropertyChanged, 通知 UI 双向绑定回滚显示旧值
+        _source.OnPropertyChanged("Age");
         return;
+    }
 
+    _source.OnPropertyChanging("Age");
     backingField = newValue;
-    _source.OnPropertyChanged("Age");
     _source.OnAgeChanged(oldValue, newValue);
+    _source.OnPropertyChanged("Age");
 }
 
 partial void OnAgeChanging(int oldValue, int newValue, ref bool cancel);
@@ -260,26 +265,28 @@ public string FullName => $"{FirstName} {LastName}";
 public bool IsNameValid => !string.IsNullOrWhiteSpace(Name);
 ```
 
-会额外生成缓存字段、计算方法和初始化代码：
+会额外在外层类生成计算方法，并在 helper 中生成缓存字段和初始化代码：
 
 ```csharp
-public bool _isNameValidCache = default!;
-
+// 外层类中生成
 private bool GetIsNameValid()
 {
-    return !string.IsNullOrWhiteSpace(_source.Name);
+    return !string.IsNullOrWhiteSpace(Name);
 }
+
+// Helper 中生成
+public bool _isNameValidCache = default!;
 
 private void NotifyIsNameValidChanged()
 {
-    _isNameValidCache = GetIsNameValid();
+    _isNameValidCache = _source.GetIsNameValid();
     _source.OnPropertyChanged("IsNameValid");
 }
 
 public UserViewModelObservableObjectHelper(UserViewModel source)
 {
     _source = source;
-    _isNameValidCache = GetIsNameValid();
+    _isNameValidCache = _source.GetIsNameValid();
 }
 ```
 
@@ -289,11 +296,11 @@ Fody 会把原属性 getter 重写为读取缓存字段：
 public bool IsNameValid => UserViewModelObservableHelper._isNameValidCache;
 ```
 
-`OnFirstChange` 的生成代码不在 helper 构造函数中初始化缓存，而是在第一次关联属性变更时执行 `GetIsNameValid()` 并写入缓存。
+`OnFirstChange` 的生成代码不在 helper 构造函数中初始化缓存，而是在第一次关联属性变更时执行 `_source.GetIsNameValid()` 并写入缓存（首次关联属性变更前读取该属性将返回缓存字段默认值 `default!`）。
 
 - `Disable`：不缓存，默认模式。
 - `Enable`：对象初始化时计算并缓存。
-- `OnFirstChange`：第一次关联属性变更时计算并开始缓存。
+- `OnFirstChange`：第一次关联属性变更时计算并开始缓存（首次变更前返回 `default!`）。
 
 ## 命令生成
 
@@ -353,22 +360,24 @@ public string UpperName =>
         .Value;
 ```
 
-会生成 helper 字段、初始化方法和构造函数初始化代码：
+会生成外层类初始化方法、helper 字段和构造函数初始化代码：
 
 ```csharp
-public global::HKW.MVVM.ObservableAsPropertyHelper<string> _upperNameOAPH = default!;
-
-private global::HKW.MVVM.ObservableAsPropertyHelper<string> UpperNameOAPHInitializa()
+// 外层类中生成
+private global::HKW.MVVM.ObservableAsPropertyHelper<string> InitializeUpperNameOAPH()
 {
-    return _source.WhenAnyValue(x => x.Name)
+    return this.WhenAnyValue(x => x.Name)
         .Select(x => x.ToUpperInvariant())
-        .ToProperty(_source, nameof(UpperName));
+        .ToProperty(this, nameof(UpperName));
 }
+
+// Helper 中生成
+public global::HKW.MVVM.ObservableAsPropertyHelper<string> _upperNameOAPH = default!;
 
 public UserViewModelObservableObjectHelper(UserViewModel source)
 {
     _source = source;
-    _upperNameOAPH = UpperNameOAPHInitializa();
+    _upperNameOAPH = _source.InitializeUpperNameOAPH();
 }
 ```
 
@@ -492,7 +501,7 @@ private void RegisterMVVM<TViewModel, TCache>()
     where TCache : class { }
 ```
 
-特性参数不支持元组常量，因此该重载以 `泛型名, 注册方式` 交替成对传入。可用方式为 `Normal`、`Scoped`、`Singleton` 和 `LazySingleton`。
+该重载分别传入 `GenericNames` 数组与等长的 `Registrations` 数组并按索引一一对应。可用方式为 `Normal`、`Scoped`、`Singleton` 和 `LazySingleton`。
 
 ### 生命周期
 
@@ -587,10 +596,10 @@ public sealed class Greeter
 
 MVVM：
 
-- 目标类必须继承 `CommunityToolkit.Mvvm.ComponentModel.ObservableObject`，并声明为 `partial`。
-- `[ObservableProperty]` 只能用于带 setter 的属性。
-- `[NotifyPropertyChangeFrom]` 和 `[ObservableAsProperty]` 只能用于只读属性。
-- `[RelayCommand]` 标注的方法最多只能有一个参数。
+- 目标类必须继承 `CommunityToolkit.Mvvm.ComponentModel.ObservableObject`，并声明为 `partial`（若为嵌套类，其外层容器类型也须为 `partial`）。
+- `[ObservableProperty]` 只能用于自动实现属性（同时具备无自定义方法体的 `get` 与 `set`）。
+- `[NotifyPropertyChangeFrom]` 和 `[ObservableAsProperty]` 只能用于只读属性，且 `[NotifyPropertyChangeFrom]` 不能形成循环通知依赖。
+- `[RelayCommand]` 标注的方法最多只能有一个参数；`CanExecute` 需指向当前类或基类中的可观察属性。
 - 使用 `[ObservableAsProperty]` 时需要引用 `HKW.MVVM`，且属性表达式必须包含 `.ToProperty(...)` 并以 `.Value` 或 `.Value!` 结束。
 - 必须移除 `CommunityToolkit.Mvvm` 自带的源生成器，否则可能产生重复成员或编译冲突。
 

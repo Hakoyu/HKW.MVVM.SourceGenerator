@@ -12,7 +12,7 @@ internal static class MVVMDescriptors
     public static readonly DiagnosticDescriptor NotPartialClass = new(
         id: "MVVM0001",
         title: "Not partial class",
-        messageFormat: "This class implemented ObservableObject but it is not partial class, place add partial key word",
+        messageFormat: "This class inherits from ObservableObject and must be declared as a partial class (including any containing types). Please add the 'partial' keyword.",
         category: Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true
@@ -87,7 +87,7 @@ internal static class MVVMDescriptors
     public static readonly DiagnosticDescriptor NotifyCanExecuteChangedForWarning = new(
         id: "MVVM0010",
         title: "Notify can execute changed for warning",
-        messageFormat: "The NotifyCanExecuteChangedForAttribute no longer takes effect, if current property is observable property, NotifyCanExecuteChanged is auto triggered after the property changed.",
+        messageFormat: "The NotifyCanExecuteChangedForAttribute no longer takes effect; if the current property is observable, NotifyCanExecuteChanged is triggered automatically after the property changes",
         category: Category,
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true
@@ -95,8 +95,26 @@ internal static class MVVMDescriptors
 
     public static readonly DiagnosticDescriptor ObservableAsPropertyStructuralError = new(
         id: "MVVM0011",
-        title: "ObservableAsProperty set method structural error",
-        messageFormat: "ObservableAsProperty set method structural error, structural must is 'this.WhenAnyValue(...).DoSome().ToProperty(...).Value'",
+        title: "ObservableAsProperty getter structural error",
+        messageFormat: "ObservableAsProperty getter structural error: expression must follow the pattern 'this.WhenAnyValue(...).ToProperty(...).Value'",
+        category: Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true
+    );
+
+    public static readonly DiagnosticDescriptor NotifyPropertyChangeFromCircularDependency = new(
+        id: "MVVM0012",
+        title: "Circular property change notification",
+        messageFormat: "Circular property change notification detected: {0}",
+        category: Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true
+    );
+
+    public static readonly DiagnosticDescriptor ObservablePropertyNotAutoProperty = new(
+        id: "MVVM0013",
+        title: "ObservableProperty must be auto-implemented",
+        messageFormat: "Property '{0}' marked with [ObservableProperty] must be an auto-implemented property with both getter and setter",
         category: Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true

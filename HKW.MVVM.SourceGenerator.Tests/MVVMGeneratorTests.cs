@@ -120,16 +120,144 @@ public sealed class MVVMGeneratorTests
     {
         var model = new TestModel();
         var command = model.SaveCommand;
+        var canExecuteChangedCount = 0;
+        command.CanExecuteChanged += (_, _) => canExecuteChangedCount++;
 
         Assert.IsFalse(command.CanExecute(null));
         model.Name = "Alice";
         Assert.IsTrue(command.CanExecute(null));
+        Assert.AreEqual(1, canExecuteChangedCount);
 
         command.Execute(null);
 
         Assert.AreEqual(1, model.SaveCount);
         model.Name = string.Empty;
         Assert.IsFalse(command.CanExecute(null));
+        Assert.AreEqual(2, canExecuteChangedCount);
+    }
+
+    [TestMethod]
+    public void RelayCommand_ChangingPropertyBeforeAccessingCommandDoesNotThrow()
+    {
+        var model = new TestModel();
+
+        // 在首次访问 SaveCommand 前触发依赖属性变更, 不应因懒加载命令字段为 null 抛出 NullReferenceException
+        model.Name = "Alice";
+
+        Assert.IsTrue(model.SaveCommand.CanExecute(null));
+    }
+
+    [TestMethod]
+    public async Task RelayCommand_WithParameterAndCanExecuteAndAsyncCommandWork()
+    {
+        var model = new TestModel();
+        var selectChangedCount = 0;
+        var asyncChangedCount = 0;
+        model.SelectWithCanExecuteCommand.CanExecuteChanged += (_, _) => selectChangedCount++;
+        model.LoadAsyncCommand.CanExecuteChanged += (_, _) => asyncChangedCount++;
+
+        Assert.IsFalse(model.SelectWithCanExecuteCommand.CanExecute(7));
+        Assert.IsFalse(model.LoadAsyncCommand.CanExecute(null));
+
+        model.Name = "Alice";
+
+        Assert.IsTrue(model.SelectWithCanExecuteCommand.CanExecute(7));
+        Assert.IsTrue(model.LoadAsyncCommand.CanExecute(null));
+        Assert.AreEqual(1, selectChangedCount);
+        Assert.AreEqual(1, asyncChangedCount);
+
+        model.SelectWithCanExecuteCommand.Execute(7);
+        Assert.AreEqual(7, model.SelectedValue);
+
+        await model.LoadAsyncCommand.ExecuteAsync(null);
+        Assert.AreEqual(1, model.AsyncLoadCount);
+
+        await model.LoadWithArgAsyncCommand.ExecuteAsync("hello");
+        Assert.AreEqual("hello", model.LastAsyncArg);
+    }
+
+    [TestMethod]
+    public void GenericViewModel_FodyWeavingAndNotificationsWork()
+    {
+        var model = new GenericTestModel<int> { Item = 10 };
+        var changes = new List<string?>();
+        model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+        Assert.AreEqual(10, model.Item);
+        Assert.AreEqual("10", model.ItemTextCache);
+        Assert.AreEqual("v=10", model.ItemOaph);
+
+        model.Item = 25;
+
+        Assert.AreEqual(25, model.Item);
+        Assert.AreEqual("25", model.ItemTextCache);
+        Assert.AreEqual("v=25", model.ItemOaph);
+        CollectionAssert.Contains(changes, nameof(GenericTestModel<int>.Item));
+        CollectionAssert.Contains(changes, nameof(GenericTestModel<int>.ItemTextCache));
+        CollectionAssert.Contains(changes, nameof(GenericTestModel<int>.ItemOaph));
+    }
+
+    [TestMethod]
+    public void MultipleNotifyPropertyChangedFor_RaisesChangeForAllTargets()
+    {
+        var model = new MultipleForTestModel();
+        var changes = new List<string?>();
+        model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+        model.Source = "abc";
+
+        CollectionAssert.Contains(changes, nameof(MultipleForTestModel.Source));
+        CollectionAssert.Contains(changes, nameof(MultipleForTestModel.TargetA));
+        CollectionAssert.Contains(changes, nameof(MultipleForTestModel.TargetB));
+    }
+
+    [TestMethod]
+    public void DerivedViewModel_ObservesBaseClassPropertyChanges()
+    {
+        var model = new DerivedObservingBaseModel();
+        var changes = new List<string?>();
+        var canExecuteChanged = 0;
+        model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+        model.RunOnBaseCommand.CanExecuteChanged += (_, _) => canExecuteChanged++;
+
+        Assert.IsFalse(model.HasBaseTitle);
+        Assert.IsFalse(model.RunOnBaseCommand.CanExecute(null));
+
+        model.BaseTitle = "Hello";
+
+        Assert.IsTrue(model.HasBaseTitle);
+        Assert.IsTrue(model.RunOnBaseCommand.CanExecute(null));
+        Assert.AreEqual(1, canExecuteChanged);
+        CollectionAssert.Contains(changes, nameof(DerivedObservingBaseModel.HasBaseTitle));
+    }
+
+    [TestMethod]
+    public void NestedViewModel_WorksEndToEnd()
+    {
+        var model = new OuterContainer.NestedViewModel();
+        var changes = new List<string?>();
+        model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+        model.Count = 3;
+
+        Assert.AreEqual(3, model.Count);
+        CollectionAssert.Contains(changes, nameof(OuterContainer.NestedViewModel.Count));
+    }
+
+    [TestMethod]
+    public void PlainNonWovenObservableObject_DoesNotBreakFodyWeaving()
+    {
+        var plain = new PlainNonWovenObservableObject { RawValue = 123 };
+        Assert.AreEqual(123, plain.RawValue);
+    }
+
+    [TestMethod]
+    public void ObservableAsProperty_PreservesLiteralThisAndOuterMemberAccess()
+    {
+        var model = new TestModel();
+        model.Name = "world";
+
+        Assert.AreEqual("this:world", model.ThisLiteralOaph);
     }
 
     [TestMethod]
@@ -194,7 +322,7 @@ public sealed class MVVMGeneratorTests
         model.Name = "Alice";
 
         Assert.IsTrue(model.IsNameValidCacheOnFirstChange);
-        CollectionAssert.Contains(changes, nameof(TestModel.IsNameValidCacheEnable));
+        CollectionAssert.Contains(changes, nameof(TestModel.IsNameValidCacheOnFirstChange));
     }
 
     [TestMethod]
@@ -262,6 +390,15 @@ public partial class TestModel : ObservableObject
             .ToProperty(this, nameof(UpperName))
             .Value;
 
+    private string FormatWithPrefix(string value) => "this:" + value;
+
+    [ObservableAsProperty]
+    public string ThisLiteralOaph =>
+        this.WhenAnyValue(x => x.Name)
+            .Select(x => FormatWithPrefix(x))
+            .ToProperty(this, nameof(ThisLiteralOaph))
+            .Value;
+
     public int SaveCount { get; private set; }
 
     [RelayCommand(CanExecute = nameof(IsNameValid))]
@@ -271,4 +408,83 @@ public partial class TestModel : ObservableObject
 
     [RelayCommand]
     private void Select(int value) => SelectedValue = value;
+
+    [RelayCommand(CanExecute = nameof(IsNameValid))]
+    private void SelectWithCanExecute(int value) => SelectedValue = value;
+
+    public int AsyncLoadCount { get; private set; }
+
+    [RelayCommand(CanExecute = nameof(IsNameValid))]
+    private Task LoadAsync()
+    {
+        AsyncLoadCount++;
+        return Task.CompletedTask;
+    }
+
+    public string? LastAsyncArg { get; private set; }
+
+    [RelayCommand(CanExecute = nameof(IsNameValid))]
+    private Task LoadWithArgAsync(string arg)
+    {
+        LastAsyncArg = arg;
+        return Task.CompletedTask;
+    }
+}
+
+public partial class GenericTestModel<T> : ObservableObject
+{
+    [ObservableProperty]
+    public T Item { get; set; } = default!;
+
+    [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(Item))]
+    public string ItemTextCache => Item?.ToString() ?? string.Empty;
+
+    [ObservableAsProperty]
+    public string ItemOaph =>
+        this.WhenAnyValue(x => x.Item)
+            .Select(x => $"v={x}")
+            .ToProperty(this, nameof(ItemOaph))
+            .Value;
+}
+
+public partial class MultipleForTestModel : ObservableObject
+{
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TargetA))]
+    [NotifyPropertyChangedFor(nameof(TargetB))]
+    public string Source { get; set; } = string.Empty;
+
+    public int TargetA => Source.Length;
+
+    public bool TargetB => Source.Length > 0;
+}
+
+public partial class BaseObservableViewModel : ObservableObject
+{
+    [ObservableProperty]
+    public string BaseTitle { get; set; } = string.Empty;
+}
+
+public partial class DerivedObservingBaseModel : BaseObservableViewModel
+{
+    [NotifyPropertyChangeFrom(nameof(BaseTitle))]
+    public bool HasBaseTitle => string.IsNullOrEmpty(BaseTitle) is false;
+
+    [RelayCommand(CanExecute = nameof(HasBaseTitle))]
+    private void RunOnBase() { }
+}
+
+public partial class OuterContainer
+{
+    public partial class NestedViewModel : ObservableObject
+    {
+        [ObservableProperty]
+        public int Count { get; set; }
+    }
+}
+
+// 不含任何源生成特性的普通 ObservableObject 子类, 验证 Fody 会安全跳过
+public partial class PlainNonWovenObservableObject : ObservableObject
+{
+    public int RawValue { get; set; }
 }

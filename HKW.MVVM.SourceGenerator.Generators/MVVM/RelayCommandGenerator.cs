@@ -73,7 +73,61 @@ internal sealed class RelayCommandGenerator
     {
         var fieldName = $"_{commandInfo.MethodName.FirstLetterToLower()}Command";
         var propertyName = $"{commandInfo.MethodName}Command";
-        var (commandType, commandCTOR) = GeneratorCommandType(commandInfo);
+
+        // 先校验 CanExecute, 避免诊断失败时仍生成引用不存在属性的无效代码
+        string? validatedCanExecuteProperty = null;
+        if (commandInfo.AttributeInfo.TryGetParam<string>("CanExecute", out var canExecuteProperty))
+        {
+            var attributeLocation =
+                commandInfo.AttributeInfo.Data.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
+                    commandInfo.AttributeInfo.Data.ApplicationSyntaxReference.Span
+                );
+            if (
+                _classInfo.AllPropertyByName.TryGetValue(canExecuteProperty, out var property)
+                is false
+            )
+            {
+                _classInfo.ReportDiagnostic(
+                    MVVMDescriptors.RelayCommandCanExecutePropertyNotExist,
+                    attributeLocation,
+                    canExecuteProperty
+                );
+                return;
+            }
+            // 如果指定的 CanExecute 属性不是可观察属性, 则诊断
+            if (
+                property
+                    .GetAttributes()
+                    .Any(static x =>
+                        x.AttributeClass is not null
+                        && (
+                            x.AttributeClass.IsName(MVVMGenerator.ObservablePropertyAttribute)
+                            || x.AttributeClass.IsName(
+                                MVVMGenerator.NotifyPropertyChangeFromAttribute
+                            )
+                            || x.AttributeClass.IsName(
+                                MVVMGenerator.NotifyPropertyChangedForAttribute
+                            )
+                            || x.AttributeClass.IsName(MVVMGenerator.ObservableAsPropertyAttribute)
+                        )
+                    )
+                is false
+            )
+            {
+                _classInfo.ReportDiagnostic(
+                    MVVMDescriptors.RelayCommandCanExecutePropertyNotObservable,
+                    attributeLocation,
+                    property.Name
+                );
+                return;
+            }
+            validatedCanExecuteProperty = canExecuteProperty;
+        }
+
+        var (commandType, commandCTOR) = GeneratorCommandType(
+            commandInfo,
+            validatedCanExecuteProperty
+        );
 
         _classInfo.HelperMembers.Add(
             MVVMGeneratedMemberModel.CreateField(
@@ -92,63 +146,25 @@ internal sealed class RelayCommandGenerator
                 comment: $"/// <inheritdoc cref=\"{commandInfo.MethodName}({(commandInfo.ArgumentType is null ? string.Empty : commandInfo.ArgumentType?.GetFullName().ReplaceBraces())})\"/>"
             )
         );
-        if (commandInfo.AttributeInfo.TryGetParam<string>("CanExecute", out var canExecuteProperty))
+
+        if (validatedCanExecuteProperty is not null)
         {
-            if (
-                _classInfo.PropertyByName.TryGetValue(canExecuteProperty, out var property) is false
-            )
-            {
-                _classInfo.ReportDiagnostic(
-                    MVVMDescriptors.RelayCommandCanExecutePropertyNotExist,
-                    commandInfo.AttributeInfo.Data.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
-                        commandInfo.AttributeInfo.Data.ApplicationSyntaxReference.Span
-                    ),
-                    canExecuteProperty
-                );
-                return;
-            }
-            // 如果指定的 CanExecute 属性不是可观察属性, 则诊断
-            if (
-                property
-                    .GetAttributes()
-                    .Any(x =>
-                        x.AttributeClass!.IsName(MVVMGenerator.ObservablePropertyAttribute)
-                        || x.AttributeClass!.IsName(MVVMGenerator.NotifyPropertyChangeFromAttribute)
-                        || x.AttributeClass!.IsName(MVVMGenerator.NotifyPropertyChangedForAttribute)
-                    )
-                is false
-            )
-            {
-                _classInfo.ReportDiagnostic(
-                    MVVMDescriptors.RelayCommandCanExecutePropertyNotObservable,
-                    commandInfo.AttributeInfo.Data.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
-                        commandInfo.AttributeInfo.Data.ApplicationSyntaxReference.Span
-                    ),
-                    property.Name
-                );
-                return;
-            }
-            if (
-                _classInfo.PropertyChangedMemberByName.TryGetValue(
-                    canExecuteProperty,
-                    out var datas
-                )
-                is false
-            )
-            {
-                datas = _classInfo.PropertyChangedMemberByName[canExecuteProperty] = new();
-            }
-            // 为注册的属性添加 CanExecute 通知方法
-            datas.Add($"{fieldName}.NotifyCanExecuteChanged();");
+            // 命令字段为懒加载, 首次访问前可能为 null, 必须使用空条件调用防止 NullReferenceException
+            _classInfo.AddPropertyChangedAction(
+                validatedCanExecuteProperty,
+                $"{fieldName}?.NotifyCanExecuteChanged();"
+            );
         }
     }
 
     private static (string commandType, string commandCTOR) GeneratorCommandType(
-        RelayCommandInfo commandInfo
+        RelayCommandInfo commandInfo,
+        string? canExecuteProperty
     )
     {
         var commandTypeName = string.Empty;
-        var inputType = commandInfo.ArgumentType?.GetFullName() ?? string.Empty;
+        var inputType = commandInfo.ArgumentType?.GetGlobalFullName(includeNullability: true)
+            ?? string.Empty;
         if (commandInfo.IsTask)
         {
             commandTypeName = commandInfo.ArgumentType is null
@@ -171,15 +187,21 @@ internal sealed class RelayCommandGenerator
         }
         else
         {
-            sb.Append(
-                commandInfo.IsTask ? commandInfo.MethodName : $"x=>{commandInfo.MethodName}(x)"
-            );
+            var invokeArg =
+                commandInfo.ArgumentType.IsReferenceType
+                && commandInfo.ArgumentType.NullableAnnotation != NullableAnnotation.Annotated
+                    ? "x!"
+                    : "x";
+            sb.Append($"x => {commandInfo.MethodName}({invokeArg})");
         }
 
-        // 如果有CanExecute则添加
-        if (commandInfo.AttributeInfo.TryGetParam<string>("CanExecute", out var canExecuteProperty))
+        // 如果有 CanExecute 则按是否有命令参数生成对应委托签名 (无参为 Func<bool>, 带参为 Predicate<T?>)
+        if (canExecuteProperty is not null)
         {
-            sb.Append($",() => {canExecuteProperty}");
+            if (commandInfo.ArgumentType is null)
+                sb.Append($", () => {canExecuteProperty}");
+            else
+                sb.Append($", _ => {canExecuteProperty}");
         }
         sb.Append("));");
         return (commandTypeName, sb.ToString());

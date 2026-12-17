@@ -1,4 +1,5 @@
-﻿using Mono.Cecil;
+﻿using System.Linq;
+using Mono.Cecil;
 using Mono.Cecil.Cil;
 
 namespace HKW.MVVM.SourceGenerator.Fody;
@@ -7,16 +8,31 @@ internal class NotifyPropertyChangeFromWeaver
 {
     public static void Weave(ClassInfo classInfo)
     {
-        ModuleWeaver.Logger.LogInfo(nameof(NotifyPropertyChangeFromWeaver));
+        classInfo.Context.Logger.LogInfo(nameof(NotifyPropertyChangeFromWeaver));
         var w = new NotifyPropertyChangeFromWeaver(classInfo);
         w.Weave();
     }
 
+    public static bool IsCacheEnabled(WeaverContext context, PropertyDefinition property)
+    {
+        var attribute = property.CustomAttributes.FirstOrDefault(x =>
+            x.AttributeType.FullName == context.NotifyPropertyChangeFromAttribute.FullName
+        );
+        if (attribute is null)
+            return false;
+
+        var attributeParameters = attribute.GetParams();
+        return attributeParameters.TryGetValue("CacheMode", out var cacheModeParameter)
+            && cacheModeParameter.Value is not 0;
+    }
+
     private readonly ClassInfo _classInfo;
+    private readonly WeaverContext _context;
 
     public NotifyPropertyChangeFromWeaver(ClassInfo classInfo)
     {
         _classInfo = classInfo;
+        _context = classInfo.Context;
     }
 
     public void Weave()
@@ -29,24 +45,20 @@ internal class NotifyPropertyChangeFromWeaver
 
     public void WeaveProperty(PropertyDefinition property)
     {
-        if (property.IsDefined(WeaverHelper.NotifyPropertyChangeFromAttribute) is false)
+        if (property.IsDefined(_context.NotifyPropertyChangeFromAttribute) is false)
             return;
 
-        var attributeParameters = property
-            .CustomAttributes.First(x =>
-                x.AttributeType.FullName == WeaverHelper.NotifyPropertyChangeFromAttribute.FullName
-            )
-            .GetParams();
-        if (
-            attributeParameters.TryGetValue("CacheMode", out var cacheModeParameter) is false
-            || cacheModeParameter.Value is 0
-        )
+        if (IsCacheEnabled(_context, property) is false)
             return;
 
-        // 如果启用了缓存,则会生成一个新字段来缓存值
+        // 如果启用了缓存, 则会生成一个新字段来缓存值
         var fieldName = $"_{property.Name.FirstLetterToLower()}Cache";
         var field = _classInfo.HelperType.Fields.FirstOrDefault(x => x.Name == fieldName)
             ?? throw new WeaverException($"Field {fieldName} not exist");
+
+        var boundField = _context.ModuleDefinition.ImportReference(
+            _classInfo.BindHelperField(field)
+        );
 
         property.GetMethod.Body = new MethodBody(property.GetMethod);
         property.GetMethod.Body.Emit(il =>
@@ -56,7 +68,7 @@ internal class NotifyPropertyChangeFromWeaver
             // Helper
             il.Emit(OpCodes.Call, _classInfo.HelperPropertyGetMethod);
             // this.Helper._cache
-            il.Emit(OpCodes.Ldfld, field.BindDefinition(_classInfo.HelperType));
+            il.Emit(OpCodes.Ldfld, boundField);
             // Return
             il.Emit(OpCodes.Ret);
         });

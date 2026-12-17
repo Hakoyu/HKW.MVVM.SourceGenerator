@@ -224,4 +224,124 @@ public sealed class MVVMGeneratorIncrementalTests
         var diagnostic = result.Diagnostics.Single(static d => d.Id == "MVVM0011");
         Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
     }
+
+    [TestMethod]
+    public void Diagnostics_AllRemainingMvvmRulesReportExpectedDiagnostics()
+    {
+        const string source = """
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using CommunityToolkit.Mvvm.Input;
+            using HKW.MVVM.SourceGenerator;
+
+            namespace SampleApp;
+
+            public partial class DiagnosticViewModel : ObservableObject
+            {
+                private string _backing = string.Empty;
+
+                [ObservableProperty]
+                public string NoSetter => string.Empty;
+
+                [ObservableProperty]
+                public string CustomBacking
+                {
+                    get => _backing;
+                    set => _backing = value;
+                }
+
+                [ObservableProperty]
+                [NotifyPropertyChangedFor(nameof(WritableTarget))]
+                [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+                public string Name { get; set; } = string.Empty;
+
+                public string WritableTarget { get; set; } = string.Empty;
+
+                [NotifyPropertyChangeFrom(nameof(Name))]
+                public string FromWithSetter { get; set; } = string.Empty;
+
+                [NotifyPropertyChangeFrom(nameof(Name), nameof(Name))]
+                public string DuplicateFrom => Name;
+
+                [NotifyPropertyChangeFrom("MissingProp")]
+                public string MissingFrom => Name;
+
+                public bool NotObservableFlag => true;
+
+                [RelayCommand]
+                private void TooManyArgs(int a, int b) { }
+
+                [RelayCommand(CanExecute = nameof(NotObservableFlag))]
+                private void Save() { }
+
+                [NotifyPropertyChangeFrom(nameof(CycleB))]
+                public int CycleA => CycleB + 1;
+
+                [NotifyPropertyChangeFrom(nameof(CycleA))]
+                public int CycleB => CycleA + 1;
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        var ids = result.Diagnostics.Select(static d => d.Id).ToHashSet();
+
+        CollectionAssert.IsSubsetOf(
+            new[]
+            {
+                "MVVM0002",
+                "MVVM0003",
+                "MVVM0004",
+                "MVVM0006",
+                "MVVM0007",
+                "MVVM0008",
+                "MVVM0009",
+                "MVVM0010",
+                "MVVM0012",
+                "MVVM0013",
+            },
+            ids.ToArray()
+        );
+    }
+
+    [TestMethod]
+    public void ChangeArgsCache_SanitizesHyphenAndLeadingDigitAssemblyName()
+    {
+        var syntaxTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(ValidSource);
+        var baseRefs = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator)
+            .Select(static path => (MetadataReference)MetadataReference.CreateFromFile(path));
+        var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+            "123-My.App-UI",
+            [syntaxTree],
+            baseRefs.Concat(AdditionalReferences),
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary
+            )
+        );
+        var driver = Microsoft.CodeAnalysis.CSharp.CSharpGeneratorDriver.Create(
+            new MVVMGenerator()
+        );
+        driver.RunGeneratorsAndUpdateCompilation(
+            compilation,
+            out var outputCompilation,
+            out var diagnostics
+        );
+
+        Assert.IsFalse(diagnostics.Any(static d => d.Severity == DiagnosticSeverity.Error));
+        var compileErrors = outputCompilation
+            .GetDiagnostics()
+            .Where(static d => d.Severity == DiagnosticSeverity.Error)
+            .ToArray();
+        Assert.IsEmpty(
+            compileErrors,
+            string.Join(Environment.NewLine, compileErrors.Select(static d => d.ToString()))
+        );
+
+        var cacheTree = outputCompilation.SyntaxTrees.Single(static t =>
+            t.FilePath.EndsWith("ChangeArgsCache.g.cs", StringComparison.Ordinal)
+        );
+        StringAssert.Contains(
+            cacheTree.ToString(),
+            "internal static class _123_My_App_UI_PropertyChangedArgsCache"
+        );
+    }
 }

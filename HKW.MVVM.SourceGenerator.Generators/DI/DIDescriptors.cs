@@ -12,7 +12,7 @@ internal static class DIDescriptors
     public static readonly DiagnosticDescriptor AmbiguousConstructor = new(
         "DI001",
         "Dependency injection constructor is ambiguous",
-        "Type '{0}' has multiple constructors; mark exactly one with [DependencyInjectionConstructor]",
+        "Type '{0}' has multiple constructors; mark exactly one with [DIConstructor]",
         Category,
         DiagnosticSeverity.Error,
         true

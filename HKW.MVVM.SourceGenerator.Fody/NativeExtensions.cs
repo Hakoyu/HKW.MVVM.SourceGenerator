@@ -1,6 +1,5 @@
 ﻿using System.Collections;
 using System.Text;
-using Microsoft.CodeAnalysis;
 using Mono.Cecil;
 
 namespace HKW.MVVM.SourceGenerator.Fody;
@@ -70,7 +69,7 @@ public class AttributeParamDictionary : IDictionary<string, AttributeParam>
     private readonly Dictionary<string, AttributeParam> _dictionary = [];
 
     /// <inheritdoc/>
-    /// <param name="attributeData">特性数据</param>
+    /// <param name="customAttribute">特性数据</param>
     public AttributeParamDictionary(CustomAttribute customAttribute)
     {
         // 分析构造,但ConstructorArguments重没有参数名称,所以从Resolve获取参数名称
@@ -227,7 +226,7 @@ public readonly struct AttributeParam
     public object? Value { get; } = null;
 
     /// <summary>
-    /// 参数值数组, 用于 paras 类型参数
+    /// 参数值数组, 用于 params 类型参数
     /// </summary>
     public object?[]? Values { get; } = null;
 }

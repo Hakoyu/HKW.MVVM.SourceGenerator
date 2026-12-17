@@ -46,6 +46,17 @@ internal sealed class ClassSourceWriter
             writer.WriteLine("{");
             writer.Indent++;
         }
+
+        // 添加外层嵌套类型包裹声明
+        foreach (var containingType in _model.ContainingTypes)
+        {
+            writer.WriteLine(containingType.DeclarationHeader);
+            if (string.IsNullOrEmpty(containingType.ConstraintClauses) is false)
+                writer.WriteLine(containingType.ConstraintClauses);
+            writer.WriteLine("{");
+            writer.Indent++;
+        }
+
         // 添加 ReferenceType 特性, 并引用 HKW.MVVM.SourceGenerator
         // 防止编译器优化, 如果整个项目中不引用 HKW.MVVM.SourceGenerator, 会导致程序集未被引用让 Fody 无法正常构建
         writer.WriteLine(
@@ -69,6 +80,13 @@ internal sealed class ClassSourceWriter
         writer.Indent--;
         writer.WriteLine();
         writer.WriteLine("}");
+
+        for (var i = 0; i < _model.ContainingTypes.Count; i++)
+        {
+            writer.Indent--;
+            writer.WriteLine("}");
+        }
+
         if (hasNamespace)
         {
             writer.Indent--;
@@ -83,7 +101,8 @@ internal sealed class ClassSourceWriter
         writer.WriteLine();
         writer.WriteLine("/// <inheritdoc/>");
         writer.WriteLine(MVVMGenerator.GeneratorContext.GeneratedCodeAttributeName);
-        writer.WriteLine($"protected sealed partial class {_model.HelperObjectName}");
+        var newModifier = _model.HasSameNameBaseType ? "new " : string.Empty;
+        writer.WriteLine($"protected {newModifier}sealed partial class {_model.HelperObjectName}");
         writer.WriteLine("{");
         writer.Indent++;
         GenerateObservableObjectHelperCtor(writer);

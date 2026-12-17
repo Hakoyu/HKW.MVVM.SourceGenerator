@@ -551,6 +551,37 @@ public sealed class DIGeneratorTests
         CollectionAssert.AreEqual(new[] { "second", "first" }, disposalOrder);
     }
 
+    [TestMethod]
+    public async Task ConcurrentSingletonAndScopedResolutionDoesNotDeadlock()
+    {
+        using var barrier = new Barrier(2);
+        var services = new ServiceCollection();
+        services.AddSingleton<ConcurrentSingleton>(sp =>
+        {
+            if (barrier.SignalAndWait(TimeSpan.FromSeconds(5)) is false)
+                throw new TimeoutException("Singleton factory blocked.");
+            _ = sp.GetRequiredService<DisposableTransient>();
+            return new ConcurrentSingleton();
+        });
+        services.AddScoped<DisposableScoped>(sp =>
+        {
+            if (barrier.SignalAndWait(TimeSpan.FromSeconds(5)) is false)
+                throw new TimeoutException("Scoped factory blocked.");
+            _ = sp.GetRequiredService<ConcurrentSingleton>();
+            return new DisposableScoped();
+        });
+        services.AddTransient<DisposableTransient>(_ => new DisposableTransient());
+
+        using var provider = new DIServiceProvider(services);
+        var t1 = Task.Run(() => provider.GetRequiredService<ConcurrentSingleton>());
+        var t2 = Task.Run(() => provider.GetRequiredService<DisposableScoped>());
+
+        var all = Task.WhenAll(t1, t2);
+        var completed = await Task.WhenAny(all, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.AreSame(all, completed, "Concurrent Singleton/Scoped resolution deadlocked.");
+        await all;
+    }
+
     private static DIServiceProvider CreateCaptiveProvider(
         HKW.MVVM.SourceGenerator.ServiceProviderOptions options
     )

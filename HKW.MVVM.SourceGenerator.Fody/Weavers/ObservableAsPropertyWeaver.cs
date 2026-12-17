@@ -13,29 +13,25 @@ internal class ObservableAsPropertyWeaver
 {
     public static void Weave(ClassInfo classInfo)
     {
-        if (WeaverHelper.HKWMVVM is null)
+        if (
+            classInfo.Context.HKWMVVM is null
+            || classInfo.Context.ObservableAsPropertyHelper is null
+            || classInfo.Context.ObservableAsPropertyHelperGetValue is null
+        )
             return;
-        ModuleWeaver.Logger.LogInfo(nameof(ObservableAsPropertyWeaver));
+
+        classInfo.Context.Logger.LogInfo(nameof(ObservableAsPropertyWeaver));
         var w = new ObservableAsPropertyWeaver(classInfo);
         w.Weave();
     }
 
     private readonly ClassInfo _classInfo;
-    private static MethodReference ObservableAsPropertyHelperGetValue { get; set; } = null!;
+    private readonly WeaverContext _context;
 
-    public ObservableAsPropertyWeaver(ClassInfo classType)
+    public ObservableAsPropertyWeaver(ClassInfo classInfo)
     {
-        _classInfo = classType;
-
-        if (ObservableAsPropertyHelperGetValue is null)
-        {
-            ObservableAsPropertyHelperGetValue = WeaverHelper.ModuleDefinition.ImportReference(
-                WeaverHelper
-                    .ObservableAsPropertyHelper.Resolve()
-                    .Properties.Single(x => x.Name == "Value")
-                    .GetMethod
-            );
-        }
+        _classInfo = classInfo;
+        _context = classInfo.Context;
     }
 
     public void Weave()
@@ -51,19 +47,22 @@ internal class ObservableAsPropertyWeaver
     /// </summary>
     public void WeaveProperty(PropertyDefinition property)
     {
-        if (property.IsDefined(WeaverHelper.ObservableAsPropertyAttribute) is false)
+        if (property.IsDefined(_context.ObservableAsPropertyAttribute) is false)
             return;
 
         var genericObservableAsPropertyHelper =
-            WeaverHelper.ObservableAsPropertyHelper.MakeGenericInstanceType(property.PropertyType);
-        var genericObservableAsPropertyHelperGetValue = ObservableAsPropertyHelperGetValue.Bind(
-            genericObservableAsPropertyHelper
+            _context.ObservableAsPropertyHelper!.MakeGenericInstanceType(property.PropertyType);
+        var genericObservableAsPropertyHelperGetValue = _context.ModuleDefinition.ImportReference(
+            _context.ObservableAsPropertyHelperGetValue!.Bind(genericObservableAsPropertyHelper)
         );
-        WeaverHelper.ModuleDefinition.ImportReference(genericObservableAsPropertyHelperGetValue);
 
         var fieldName = "_" + property.Name.FirstLetterToLower() + "OAPH";
         var field = _classInfo.HelperType.Fields.FirstOrDefault(x => x.Name == fieldName)
             ?? throw new WeaverException($"Field {fieldName} not exist");
+
+        var boundField = _context.ModuleDefinition.ImportReference(
+            _classInfo.BindHelperField(field)
+        );
 
         property.GetMethod.Body = new MethodBody(property.GetMethod);
         property.GetMethod.Body.Emit(il =>
@@ -73,7 +72,7 @@ internal class ObservableAsPropertyWeaver
             // this.Helper
             il.Emit(OpCodes.Call, _classInfo.HelperPropertyGetMethod);
             // this.Helper._OAPH
-            il.Emit(OpCodes.Ldfld, field.BindDefinition(_classInfo.HelperType));
+            il.Emit(OpCodes.Ldfld, boundField);
             // this.Helper._OAPH.Value
             il.Emit(OpCodes.Callvirt, genericObservableAsPropertyHelperGetValue);
             // Return

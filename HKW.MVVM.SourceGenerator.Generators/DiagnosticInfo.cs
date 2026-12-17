@@ -87,12 +87,7 @@ internal readonly record struct DiagnosticInfo(
             );
         }
 
-        var suppressed = new System.Collections.Generic.List<string>();
-        foreach (var id in trackedSuppressionIds)
-        {
-            if (IsPragmaSuppressed(location, id))
-                suppressed.Add(id);
-        }
+        var suppressed = GetPragmaSuppressedIds(location, trackedSuppressionIds);
         var lineSpan = location.GetLineSpan();
         var normalizedSuppressedIds =
             suppressed.Count == 0
@@ -176,51 +171,79 @@ internal readonly record struct DiagnosticInfo(
 
     private static bool IsPragmaSuppressed(Location location, string diagnosticId)
     {
+        var suppressed = GetPragmaSuppressedIds(location, new[] { diagnosticId });
+        return suppressed.Count > 0;
+    }
+
+    private static System.Collections.Generic.List<string> GetPragmaSuppressedIds(
+        Location location,
+        string[] diagnosticIds
+    )
+    {
+        var result = new System.Collections.Generic.List<string>();
+        if (diagnosticIds.Length == 0)
+            return result;
+
         var tree = location.SourceTree;
         if (tree is null)
-            return false;
+            return result;
 
         // Location.Create(filePath, span, lineSpan) 不关联 SyntaxTree, 不会自动套用 #pragma warning disable;
-        // 在 transform 阶段读取对应语法树的警告抑制状态, 确保与源码 #pragma 行为一致
-        var root = tree.GetRoot();
-        var isDisabled = false;
-        foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
+        // 仅沿编译指令链表遍历到目标位置, 避免全树 Trivia 扫描开销
+        if (tree.GetRoot() is not Microsoft.CodeAnalysis.CSharp.CSharpSyntaxNode root)
+            return result;
+
+        var disabledStates = new bool[diagnosticIds.Length];
+        var targetStart = location.SourceSpan.Start;
+        for (
+            var directive = root.GetFirstDirective();
+            directive is not null;
+            directive = directive.GetNextDirective()
+        )
         {
-            if (trivia.SpanStart > location.SourceSpan.Start)
+            if (directive.SpanStart > targetStart)
                 break;
 
             if (
-                trivia.GetStructure()
+                directive
                 is not Microsoft.CodeAnalysis.CSharp.Syntax.PragmaWarningDirectiveTriviaSyntax pragma
             )
                 continue;
 
-            var matches = pragma.ErrorCodes.Count == 0;
-            if (matches is false)
+            var isDisable = pragma.DisableOrRestoreKeyword.IsKind(
+                Microsoft.CodeAnalysis.CSharp.SyntaxKind.DisableKeyword
+            );
+            if (pragma.ErrorCodes.Count == 0)
             {
-                foreach (var code in pragma.ErrorCodes)
+                for (var i = 0; i < disabledStates.Length; i++)
+                    disabledStates[i] = isDisable;
+                continue;
+            }
+
+            foreach (var code in pragma.ErrorCodes)
+            {
+                var codeText = code.ToString().Trim();
+                for (var i = 0; i < diagnosticIds.Length; i++)
                 {
                     if (
                         string.Equals(
-                            code.ToString().Trim(),
-                            diagnosticId,
+                            codeText,
+                            diagnosticIds[i],
                             StringComparison.OrdinalIgnoreCase
                         )
                     )
                     {
-                        matches = true;
-                        break;
+                        disabledStates[i] = isDisable;
                     }
                 }
             }
-
-            if (matches)
-            {
-                isDisabled = pragma.DisableOrRestoreKeyword.IsKind(
-                    Microsoft.CodeAnalysis.CSharp.SyntaxKind.DisableKeyword
-                );
-            }
         }
-        return isDisabled;
+
+        for (var i = 0; i < diagnosticIds.Length; i++)
+        {
+            if (disabledStates[i])
+                result.Add(diagnosticIds[i]);
+        }
+        return result;
     }
 }

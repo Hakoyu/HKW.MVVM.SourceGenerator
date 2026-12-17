@@ -9,6 +9,49 @@ internal static class ChangeArgsCache
 {
     public const string Namespace = "HKW.MVVM.SourceGenerator";
 
+    private static readonly System.Collections.Generic.HashSet<string> ObjectMemberNames = new(
+        System.StringComparer.Ordinal
+    )
+    {
+        "Equals",
+        "ReferenceEquals",
+        "GetHashCode",
+        "ToString",
+        "GetType",
+    };
+
+    /// <summary>
+    /// 净化程序集名称为合法的 C# 标识符前缀
+    /// </summary>
+    public static string SanitizeAssemblyName(string? assemblyName)
+    {
+        if (string.IsNullOrEmpty(assemblyName))
+            return "_Assembly";
+
+        var chars = new char[assemblyName!.Length];
+        for (var i = 0; i < assemblyName.Length; i++)
+        {
+            var c = assemblyName[i];
+            chars[i] = char.IsLetterOrDigit(c) || c == '_' ? c : '_';
+        }
+        var sanitized = new string(chars);
+        if (char.IsDigit(sanitized[0]))
+            sanitized = "_" + sanitized;
+        return sanitized;
+    }
+
+    /// <summary>
+    /// 转义可能与 C# 关键字冲突的属性标识符
+    /// </summary>
+    public static string EscapeIdentifier(string identifier)
+    {
+        return
+            Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetKeywordKind(identifier)
+            != Microsoft.CodeAnalysis.CSharp.SyntaxKind.None
+            ? "@" + identifier
+            : identifier;
+    }
+
     public static string GetChangingClassName(string assemblyName) =>
         $"{assemblyName}_PropertyChangingArgsCache";
 
@@ -16,10 +59,10 @@ internal static class ChangeArgsCache
         $"{assemblyName}_PropertyChangedArgsCache";
 
     public static string GetChangingArgsReference(string assemblyName, string propertyName) =>
-        $"{GeneratorHelper.GlobalPrefix}{Namespace}.{GetChangingClassName(assemblyName)}.{propertyName}";
+        $"{GeneratorHelper.GlobalPrefix}{Namespace}.{GetChangingClassName(assemblyName)}.{EscapeIdentifier(propertyName)}";
 
     public static string GetChangedArgsReference(string assemblyName, string propertyName) =>
-        $"{GeneratorHelper.GlobalPrefix}{Namespace}.{GetChangedClassName(assemblyName)}.{propertyName}";
+        $"{GeneratorHelper.GlobalPrefix}{Namespace}.{GetChangedClassName(assemblyName)}.{EscapeIdentifier(propertyName)}";
 
     public static void WriteTo(
         SourceProductionContext productionContext,
@@ -42,11 +85,12 @@ internal static class ChangeArgsCache
         {
             var property = new PropertyGenerateInfo(
                 MVVMGenerator.PropertyChangingEventArgs,
-                propertyName,
+                EscapeIdentifier(propertyName),
                 new()
             )
             {
                 IsStatic = true,
+                IsNew = ObjectMemberNames.Contains(propertyName),
                 Default = $"new(\"{propertyName}\")",
                 Accessibility = Accessibility.Public,
             };
@@ -62,11 +106,12 @@ internal static class ChangeArgsCache
         {
             var property = new PropertyGenerateInfo(
                 MVVMGenerator.PropertyChangedEventArgs,
-                propertyName,
+                EscapeIdentifier(propertyName),
                 new()
             )
             {
                 IsStatic = true,
+                IsNew = ObjectMemberNames.Contains(propertyName),
                 Default = $"new(\"{propertyName}\")",
                 Accessibility = Accessibility.Public,
             };

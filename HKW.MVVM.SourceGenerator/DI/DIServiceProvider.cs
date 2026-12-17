@@ -309,6 +309,9 @@ public sealed class DIServiceProvider
             );
         }
 
+        if (registration.DependenciesUnknown)
+            return;
+
         path.Add(registration);
         foreach (var dependency in registration.Dependencies)
         {
@@ -397,7 +400,7 @@ public sealed class DIServiceProvider
     private sealed class ScopeState : IDisposable, IAsyncDisposable
     {
         private readonly bool _isRoot;
-        private readonly Dictionary<int, object?> _services = new();
+        private readonly Dictionary<int, ScopedServiceSlot> _services = new();
         private readonly List<object> _disposables = new();
         private readonly HashSet<object> _captured = new(ReferenceEqualityComparer.Instance);
         private readonly object _syncRoot = new();
@@ -415,17 +418,25 @@ public sealed class DIServiceProvider
 
         internal object? GetOrCreateScoped(Registration registration, Func<object?> factory)
         {
+            // 按单服务槽位粒度加锁, 避免持有全局 ScopeState._syncRoot 时执行外部工厂引发 AB-BA 死锁
+            ScopedServiceSlot slot;
             lock (_syncRoot)
             {
                 ThrowIfDisposedCore();
-                if (_services.TryGetValue(registration.Id, out var existing))
-                    return existing;
-
-                var service = factory();
-                CaptureDisposable(service);
-                _services.Add(registration.Id, service);
-                return service;
+                if (_services.TryGetValue(registration.Id, out slot!) is false)
+                {
+                    slot = new ScopedServiceSlot();
+                    _services.Add(registration.Id, slot);
+                }
             }
+
+            if (slot.TryGetResolved(out var resolved))
+            {
+                ThrowIfDisposed();
+                return resolved;
+            }
+
+            return slot.GetOrCreate(this, factory);
         }
 
         internal object? CaptureDisposable(object? service)
@@ -545,9 +556,55 @@ public sealed class DIServiceProvider
         private static void DisposeRejectedService(object service)
         {
             if (service is IDisposable disposable)
+            {
                 disposable.Dispose();
+            }
             else if (service is IAsyncDisposable asyncDisposable)
-                asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            {
+                // 在线程池上下文等待异步释放, 避免在 UI SynchronizationContext 下同步阻塞导致死锁
+                var valueTask = asyncDisposable.DisposeAsync();
+                if (valueTask.IsCompletedSuccessfully is false)
+                {
+                    Task.Run(() => valueTask.AsTask()).GetAwaiter().GetResult();
+                }
+            }
+        }
+
+        private sealed class ScopedServiceSlot
+        {
+            private readonly object _slotSyncRoot = new();
+            private bool _resolved;
+            private object? _value;
+
+            internal bool TryGetResolved(out object? value)
+            {
+                if (Volatile.Read(ref _resolved))
+                {
+                    value = _value;
+                    return true;
+                }
+                value = null;
+                return false;
+            }
+
+            internal object? GetOrCreate(ScopeState scope, Func<object?> factory)
+            {
+                lock (_slotSyncRoot)
+                {
+                    if (_resolved)
+                    {
+                        scope.ThrowIfDisposed();
+                        return _value;
+                    }
+                    scope.ThrowIfDisposed();
+                    var service = factory();
+                    scope.CaptureDisposable(service);
+                    scope.ThrowIfDisposed();
+                    _value = service;
+                    Volatile.Write(ref _resolved, true);
+                    return service;
+                }
+            }
         }
     }
 
@@ -591,14 +648,25 @@ public sealed class DIServiceProvider
 
         internal object? GetOrCreateSingleton(ScopeState rootScope, Func<object?> create)
         {
+            if (Volatile.Read(ref _singletonResolved))
+            {
+                rootScope.ThrowIfDisposed();
+                return _singleton;
+            }
+
             lock (_syncRoot)
             {
                 if (_singletonResolved)
+                {
+                    rootScope.ThrowIfDisposed();
                     return _singleton;
+                }
+                rootScope.ThrowIfDisposed();
                 var service = create();
                 rootScope.CaptureDisposable(service);
+                rootScope.ThrowIfDisposed();
                 _singleton = service;
-                _singletonResolved = true;
+                Volatile.Write(ref _singletonResolved, true);
                 return service;
             }
         }

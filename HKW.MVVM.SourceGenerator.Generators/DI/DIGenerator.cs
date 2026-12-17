@@ -41,7 +41,7 @@ public sealed class DIGenerator : IIncrementalGenerator
 
         var registrationScans = context
             .SyntaxProvider.CreateSyntaxProvider(
-                static (node, _) => node is InvocationExpressionSyntax,
+                static (node, _) => IsCandidateRegistrationInvocation(node),
                 static (syntaxContext, ct) => GetRegistrations(syntaxContext, ct)
             )
             .Where(static scan => scan.IsEmpty is false)
@@ -50,6 +50,8 @@ public sealed class DIGenerator : IIncrementalGenerator
 
         var scanDiagnostics = registrationScans
             .SelectMany(static (scans, _) => scans.SelectMany(static scan => scan.Diagnostics))
+            .Collect()
+            .SelectMany(static (diagnostics, _) => diagnostics.Distinct())
             .WithTrackingName("DIRegistrationScanDiagnostics");
 
         context.RegisterSourceOutput(scanDiagnostics, static (productionContext, diagnostic) =>
@@ -64,6 +66,32 @@ public sealed class DIGenerator : IIncrementalGenerator
         context.RegisterSourceOutput(outputs, static (productionContext, output) =>
             EmitConfiguration(productionContext, output)
         );
+    }
+
+    private static bool IsCandidateRegistrationInvocation(SyntaxNode node)
+    {
+        if (node is not InvocationExpressionSyntax invocation)
+            return false;
+
+        // 仅筛选泛型调用表达式 (Register<...>() 或自定义泛型注册方法), 过滤绝大多数无关普通调用
+        var hasGenericName = invocation.Expression switch
+        {
+            GenericNameSyntax => true,
+            MemberAccessExpressionSyntax { Name: GenericNameSyntax } => true,
+            _ => false,
+        };
+        if (hasGenericName is false)
+            return false;
+
+        // 沿父节点确认是否位于 Configure 方法体内
+        for (var current = invocation.Parent; current is not null; current = current.Parent)
+        {
+            if (current is MethodDeclarationSyntax methodDecl)
+                return methodDecl.Identifier.ValueText == "Configure";
+            if (current is TypeDeclarationSyntax)
+                return false;
+        }
+        return false;
     }
 
     private static DIConfigurationModel? GetConfiguration(
@@ -288,10 +316,12 @@ public sealed class DIGenerator : IIncrementalGenerator
             ServiceTypeKey: serviceType.GetGlobalFullName(includeNullability: false),
             ServiceTypeName: serviceType.GetName(),
             ServiceTypeFullName: serviceType.GetFullName(),
-            ServiceTypeGlobalFullName: serviceType.GetGlobalFullName(),
+            ServiceTypeGlobalFullName: serviceType.GetGlobalFullName(includeNullability: false),
             ImplementationTypeKey: implementationType.GetGlobalFullName(includeNullability: false),
             ImplementationTypeName: implementationType.GetName(),
-            ImplementationTypeGlobalFullName: implementationType.GetGlobalFullName(),
+            ImplementationTypeGlobalFullName: implementationType.GetGlobalFullName(
+                includeNullability: false
+            ),
             MethodName: methodName,
             IsServiceMapping: isServiceMapping,
             Lifetime: lifetime,
@@ -408,12 +438,25 @@ public sealed class DIGenerator : IIncrementalGenerator
     )
     {
         var nodes = registrations.Where(static r => r.IsConstructible).ToList();
+        var nodesByServiceType = new Dictionary<string, List<DIRegistrationModel>>(
+            StringComparer.Ordinal
+        );
+        foreach (var node in nodes)
+        {
+            if (nodesByServiceType.TryGetValue(node.ServiceTypeKey, out var list) is false)
+            {
+                list = new List<DIRegistrationModel>();
+                nodesByServiceType.Add(node.ServiceTypeKey, list);
+            }
+            list.Add(node);
+        }
+
         var reported = new HashSet<string>(StringComparer.Ordinal);
         foreach (var node in nodes)
         {
             AnalyzeDependencyNode(
                 diagnostics,
-                nodes,
+                nodesByServiceType,
                 node,
                 new List<DIRegistrationModel>(),
                 null,
@@ -424,7 +467,7 @@ public sealed class DIGenerator : IIncrementalGenerator
 
     private static void AnalyzeDependencyNode(
         List<DiagnosticInfo> diagnostics,
-        List<DIRegistrationModel> nodes,
+        Dictionary<string, List<DIRegistrationModel>> nodesByServiceType,
         DIRegistrationModel node,
         List<DIRegistrationModel> path,
         DIRegistrationModel? singleton,
@@ -484,29 +527,32 @@ public sealed class DIGenerator : IIncrementalGenerator
         {
             if (dependency.IsBuiltIn)
                 continue;
-            var candidates = nodes
-                .Where(candidate =>
-                    string.Equals(
-                        candidate.ServiceTypeKey,
-                        dependency.TypeKey,
-                        StringComparison.Ordinal
-                    )
-                )
-                .ToArray();
-            if (candidates.Length == 0)
+            if (
+                nodesByServiceType.TryGetValue(dependency.TypeKey, out var candidates) is false
+                || candidates.Count == 0
+            )
                 continue;
 
             if (dependency.IsEnumerable)
             {
                 foreach (var candidate in candidates)
-                    AnalyzeDependencyNode(diagnostics, nodes, candidate, path, singleton, reported);
+                {
+                    AnalyzeDependencyNode(
+                        diagnostics,
+                        nodesByServiceType,
+                        candidate,
+                        path,
+                        singleton,
+                        reported
+                    );
+                }
             }
             else
             {
                 AnalyzeDependencyNode(
                     diagnostics,
-                    nodes,
-                    candidates[candidates.Length - 1],
+                    nodesByServiceType,
+                    candidates[candidates.Count - 1],
                     path,
                     singleton,
                     reported
@@ -731,7 +777,7 @@ public sealed class DIGenerator : IIncrementalGenerator
     }
 
     private static bool IsSameRegistration(DIRegistrationModel left, DIRegistrationModel right) =>
-        string.Equals(left.MethodName, right.MethodName, StringComparison.Ordinal)
+        left.Lifetime == right.Lifetime
         && left.IsServiceMapping == right.IsServiceMapping
         && string.Equals(left.ServiceTypeKey, right.ServiceTypeKey, StringComparison.Ordinal)
         && string.Equals(
@@ -775,9 +821,10 @@ public sealed class DIGenerator : IIncrementalGenerator
             if (definition == "System.Lazy<T>")
             {
                 var target = namedType.TypeArguments[0];
+                var targetGlobal = target.GetGlobalFullName(includeNullability: false);
                 return new DIDependencyModel(
-                    target.GetGlobalFullName(includeNullability: false),
-                    target.GetGlobalFullName(),
+                    targetGlobal,
+                    targetGlobal,
                     IsEnumerable: false,
                     IsBuiltIn: IsBuiltInDependency(target)
                 );
@@ -785,17 +832,19 @@ public sealed class DIGenerator : IIncrementalGenerator
             if (definition == "System.Collections.Generic.IEnumerable<T>")
             {
                 var target = namedType.TypeArguments[0];
+                var targetGlobal = target.GetGlobalFullName(includeNullability: false);
                 return new DIDependencyModel(
-                    target.GetGlobalFullName(includeNullability: false),
-                    target.GetGlobalFullName(),
+                    targetGlobal,
+                    targetGlobal,
                     IsEnumerable: true,
                     IsBuiltIn: IsBuiltInDependency(target)
                 );
             }
         }
+        var typeGlobal = type.GetGlobalFullName(includeNullability: false);
         return new DIDependencyModel(
-            type.GetGlobalFullName(includeNullability: false),
-            type.GetGlobalFullName(),
+            typeGlobal,
+            typeGlobal,
             IsEnumerable: false,
             IsBuiltIn: IsBuiltInDependency(type)
         );
@@ -844,6 +893,15 @@ public sealed class DIGenerator : IIncrementalGenerator
         }
 
         var constructors = implementationType.InstanceConstructors;
+        if (constructors.Length == 0)
+        {
+            diagnostic = DiagnosticInfo.Create(
+                DIDescriptors.InaccessibleConstructor,
+                registrationLocation,
+                implementationType.GetName()
+            );
+            return false;
+        }
         var markedConstructors = constructors
             .Where(static constructor => constructor.HasAttribute(DIConstructorAttributeName))
             .ToImmutableArray();
@@ -862,11 +920,17 @@ public sealed class DIGenerator : IIncrementalGenerator
             return false;
         }
 
-        if (constructor.DeclaredAccessibility < Accessibility.Internal)
+        if (
+            constructor.DeclaredAccessibility < Accessibility.Internal
+            || compilation.IsSymbolAccessibleWithin(constructor, compilation.Assembly) is false
+        )
         {
+            var ctorLocation = constructor.Locations.FirstOrDefault();
             diagnostic = DiagnosticInfo.Create(
                 DIDescriptors.InaccessibleConstructor,
-                constructor.Locations.FirstOrDefault() ?? registrationLocation,
+                ctorLocation is not null && ctorLocation.IsInSource
+                    ? ctorLocation
+                    : registrationLocation,
                 implementationType.GetName()
             );
             return false;
@@ -884,6 +948,8 @@ public sealed class DIGenerator : IIncrementalGenerator
                 || property.IsIndexer
                 || property.SetMethod is null
                 || property.SetMethod.DeclaredAccessibility < Accessibility.Internal
+                || compilation.IsSymbolAccessibleWithin(property.SetMethod, compilation.Assembly)
+                    is false
             )
             {
                 diagnostic = DiagnosticInfo.Create(
@@ -899,7 +965,7 @@ public sealed class DIGenerator : IIncrementalGenerator
         var methods = GetInjectedMethods(compilation, implementationType);
         foreach (var method in methods)
         {
-            if (IsValidInjectedMethod(method))
+            if (IsValidInjectedMethod(compilation, method))
                 continue;
 
             diagnostic = DiagnosticInfo.Create(
@@ -913,7 +979,7 @@ public sealed class DIGenerator : IIncrementalGenerator
 
         var builder = new StringBuilder()
             .Append("new ")
-            .Append(implementationType.GetGlobalFullName())
+            .Append(implementationType.GetGlobalFullName(includeNullability: false))
             .Append('(')
             .Append(arguments)
             .Append(')');
@@ -953,7 +1019,7 @@ public sealed class DIGenerator : IIncrementalGenerator
             return $"instance.{method.Name}({arguments})";
 
         // 基类成员通过显式转换调用, 保证虚方法与隐藏方法均只执行一次
-        return $"(({method.ContainingType!.GetGlobalFullName()})instance).{method.Name}({arguments})";
+        return $"(({method.ContainingType!.GetGlobalFullName(includeNullability: false)})instance).{method.Name}({arguments})";
     }
 
     /// <summary>
@@ -969,11 +1035,14 @@ public sealed class DIGenerator : IIncrementalGenerator
             || implementationType.TypeKind != TypeKind.Class
             || implementationType.IsAbstract
             || implementationType.IsUnboundGenericType
-            || SelectConstructor(implementationType) is null
+            || SelectConstructor(implementationType) is not { } constructor
+            || constructor.DeclaredAccessibility < Accessibility.Internal
+            || compilation.IsSymbolAccessibleWithin(constructor, compilation.Assembly) is false
         )
             return false;
 
-        return GetInjectedMethods(compilation, implementationType).All(IsValidInjectedMethod);
+        return GetInjectedMethods(compilation, implementationType)
+            .All(method => IsValidInjectedMethod(compilation, method));
     }
 
     /// <summary>
@@ -1065,12 +1134,13 @@ public sealed class DIGenerator : IIncrementalGenerator
         return slot.OriginalDefinition;
     }
 
-    private static bool IsValidInjectedMethod(IMethodSymbol method) =>
+    private static bool IsValidInjectedMethod(Compilation compilation, IMethodSymbol method) =>
         method.IsStatic is false
         && method.ReturnsVoid
         && method.IsGenericMethod is false
         && method.MethodKind is MethodKind.Ordinary
         && method.DeclaredAccessibility >= Accessibility.Internal
+        && compilation.IsSymbolAccessibleWithin(method, compilation.Assembly)
         && method.Parameters.All(static parameter => parameter.RefKind is RefKind.None);
 
     private static List<IPropertySymbol> GetInjectedProperties(
@@ -1101,7 +1171,7 @@ public sealed class DIGenerator : IIncrementalGenerator
         )
         {
             var definition = namedType.OriginalDefinition.ToDisplayString();
-            var argument = namedType.TypeArguments[0].GetFullName();
+            var argument = namedType.TypeArguments[0].GetGlobalFullName(includeNullability: false);
             if (definition == "System.Lazy<T>")
             {
                 return $"new global::System.Lazy<{argument}>(() => global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{argument}>(serviceProvider))";
@@ -1111,7 +1181,8 @@ public sealed class DIGenerator : IIncrementalGenerator
                 return $"global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetServices<{argument}>(serviceProvider)";
             }
         }
-        return $"global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{type.GetFullName()}>(serviceProvider)";
+        var globalTypeName = type.GetGlobalFullName(includeNullability: false);
+        return $"global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{globalTypeName}>(serviceProvider)";
     }
 
     private sealed class InjectedMethodEntry(

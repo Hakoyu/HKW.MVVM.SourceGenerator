@@ -9,16 +9,18 @@ internal class ObservablePropertyWeaver
 {
     public static void Weave(ClassInfo classInfo)
     {
-        ModuleWeaver.Logger.LogInfo(nameof(ObservablePropertyWeaver));
+        classInfo.Context.Logger.LogInfo(nameof(ObservablePropertyWeaver));
         var w = new ObservablePropertyWeaver(classInfo);
         w.Weave();
     }
 
     private readonly ClassInfo _classInfo;
+    private readonly WeaverContext _context;
 
     public ObservablePropertyWeaver(ClassInfo classInfo)
     {
         _classInfo = classInfo;
+        _context = classInfo.Context;
     }
 
     public void Weave()
@@ -31,14 +33,22 @@ internal class ObservablePropertyWeaver
 
     public void WeaveProperty(PropertyDefinition property)
     {
-        if (property.IsDefined(WeaverHelper.ObservablePropertyAttribute) is false)
+        if (property.IsDefined(_context.ObservablePropertyAttribute) is false)
             return;
 
-        // 如果没有SetMethod
+        // 如果没有 SetMethod
         if (property.SetMethod is null)
         {
-            ModuleWeaver.Logger.LogError(
-                $"Property {property.DeclaringType.FullName}.{property.Name} has no setter, therefore it is not possible for the property to change, and thus should not be marked with [ObservableObject]"
+            _context.Logger.LogError(
+                $"Property {property.DeclaringType.FullName}.{property.Name} has no setter, therefore it is not possible for the property to change, and thus should not be marked with [ObservableProperty]"
+            );
+            return;
+        }
+
+        if (property.GetMethod is null || property.GetMethod.HasBody is false)
+        {
+            _context.Logger.LogError(
+                $"Property {property.DeclaringType.FullName}.{property.Name} has no getter body and cannot be woven."
             );
             return;
         }
@@ -47,18 +57,38 @@ internal class ObservablePropertyWeaver
             .HelperType.Resolve()
             .Methods.SingleOrDefault(x => x.Name == $"SetProperty{property.Name}")
             ?? throw new WeaverException(
-                $"{_classInfo.HelperType.FullName} not exists method SetProperty{property.Name}, please check if you have added the partial keyword to class"
+                $"{_classInfo.HelperType.FullName} does not contain method SetProperty{property.Name}; please check if the class is declared as partial and the property is auto-implemented."
             );
 
-        var setPropertyMethod = _classInfo.IsGeneric
-            ? setPropertyMethodDefinition.Bind(
-                _classInfo.HelperType.MakeGenericInstanceType([
-                    .. _classInfo.HelperType.GenericParameters,
-                ])
-            )
-            : setPropertyMethodDefinition;
+        var setPropertyMethod = _context.ModuleDefinition.ImportReference(
+            _classInfo.BindHelperMethod(setPropertyMethodDefinition)
+        );
 
-        setPropertyMethod = WeaverHelper.ModuleDefinition.ImportReference(setPropertyMethod);
+        // 定位编译器生成的自动属性后备字段 (<PropertyName>k__BackingField), 避免误删用户手写字段
+        var expectedBackingFieldName = $"<{property.Name}>k__BackingField";
+        var oldField = property
+            .GetMethod.Body.Instructions.Select(static x => x.Operand)
+            .OfType<FieldReference>()
+            .FirstOrDefault(x => x.Name == expectedBackingFieldName);
+        if (oldField is null)
+        {
+            _context.Logger.LogError(
+                $"Property {property.DeclaringType.FullName}.{property.Name} is not an auto-implemented property (missing backing field '{expectedBackingFieldName}')."
+            );
+            return;
+        }
+
+        var oldFieldDefinition = oldField.Resolve();
+        if (
+            oldFieldDefinition is null
+            || oldFieldDefinition.DeclaringType.FullName != _classInfo.Type.FullName
+        )
+        {
+            _context.Logger.LogError(
+                $"Backing field '{oldField.FullName}' for property {property.DeclaringType.FullName}.{property.Name} could not be resolved on declaring type."
+            );
+            return;
+        }
 
         // 生成一个新字段, 命名为 $PropertyName
         var field = new FieldDefinition(
@@ -66,47 +96,36 @@ internal class ObservablePropertyWeaver
             FieldAttributes.Private,
             property.PropertyType
         );
-        WeaverHelper.AddGeneratedCodeAttribute(field);
+        _context.AddGeneratedCodeAttribute(field);
 
         _classInfo.Type.Fields.Add(field);
-
-        // 寻找旧字段并删除
-        var oldField = (FieldReference)
-            property.GetMethod.Body.Instructions.Single(x => x.Operand is FieldReference).Operand;
-        var oldFieldDefinition = oldField.Resolve();
         _classInfo.Type.Fields.Remove(oldFieldDefinition);
 
-        // 查看是否存在自动属性初始化器
-        var constructors = _classInfo.Type.Methods.Where(x => x.IsConstructor);
-        foreach (
-            var (constructor, fieldAssignment) in from constructor in constructors
-            let fieldAssignment = constructor.Body.Instructions.SingleOrDefault(x =>
-                Equals(x.Operand, oldFieldDefinition)
-                || Equals(x.Operand?.ToString(), oldField.ToString())
-            )
-            select (constructor, fieldAssignment)
-        )
+        var boundNewField = field.BindDefinition(_classInfo.Type);
+
+        // 替换构造函数中对旧后备字段的全部引用指令, 并保留原指令 OpCode (如 stfld / ldfld / ldflda)
+        var constructors = _classInfo.Type.Methods.Where(static x => x.IsConstructor && x.HasBody);
+        foreach (var constructor in constructors)
         {
-            if (fieldAssignment is null)
+            var matchingInstructions = constructor
+                .Body.Instructions.Where(x =>
+                    x.Operand is FieldReference fieldRef
+                    && (
+                        Equals(fieldRef, oldFieldDefinition)
+                        || Equals(fieldRef.FullName, oldField.FullName)
+                    )
+                )
+                .ToArray();
+            if (matchingInstructions.Length == 0)
                 continue;
-            //使用新字段初始化器替换自动生成的初始化器
-            if (_classInfo.IsGeneric)
+
+            var processor = constructor.Body.GetILProcessor();
+            foreach (var instruction in matchingInstructions)
             {
-                constructor
-                    .Body.GetILProcessor()
-                    .Replace(
-                        fieldAssignment,
-                        Instruction.Create(
-                            fieldAssignment.OpCode,
-                            field.BindDefinition(_classInfo.Type)
-                        )
-                    );
-            }
-            else
-            {
-                constructor
-                    .Body.GetILProcessor()
-                    .Replace(fieldAssignment, Instruction.Create(OpCodes.Stfld, field));
+                processor.Replace(
+                    instruction,
+                    Instruction.Create(instruction.OpCode, boundNewField)
+                );
             }
         }
 
@@ -117,7 +136,7 @@ internal class ObservablePropertyWeaver
             // this
             il.Emit(OpCodes.Ldarg_0);
             // this.$PropertyName
-            il.Emit(OpCodes.Ldfld, field.BindDefinition(_classInfo.Type));
+            il.Emit(OpCodes.Ldfld, boundNewField);
             // Return
             il.Emit(OpCodes.Ret);
         });
@@ -133,7 +152,7 @@ internal class ObservablePropertyWeaver
             // ref this
             il.Emit(OpCodes.Ldarg_0);
             // ref this.field
-            il.Emit(OpCodes.Ldflda, field.BindDefinition(_classInfo.Type));
+            il.Emit(OpCodes.Ldflda, boundNewField);
             // value
             il.Emit(OpCodes.Ldarg_1);
             // this.Helper.SetProperty(ref this.field, value)

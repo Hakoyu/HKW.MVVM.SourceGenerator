@@ -5,15 +5,25 @@ using Microsoft.CodeAnalysis;
 namespace HKW.MVVM.SourceGenerator;
 
 /// <summary>
+/// 嵌套外层类型声明信息 (由外到内排列)
+/// </summary>
+internal readonly record struct MVVMContainingTypeModel(
+    string DeclarationHeader,
+    string ConstraintClauses
+);
+
+/// <summary>
 /// MVVM 源生成器单类不可变值模型 (不持有任何 Roslyn 编译对象, 支持增量缓存比较)
 /// </summary>
 internal sealed record MVVMClassModel(
     string HintName,
     string? Namespace,
+    EquatableArray<MVVMContainingTypeModel> ContainingTypes,
     string TypeName,
     string FullTypeName,
     Accessibility Accessibility,
     bool IsAbstract,
+    bool HasSameNameBaseType,
     string Usings,
     string ConstraintClauses,
     string HelperObjectName,
@@ -53,6 +63,7 @@ internal sealed record MVVMGeneratedMemberModel(
     string TypeName,
     string Name,
     Accessibility Accessibility,
+    bool IsNew,
     string Comment,
     string DefaultValue,
     string PropertyGetContent,
@@ -65,7 +76,8 @@ internal sealed record MVVMGeneratedMemberModel(
         string typeName,
         string name,
         string defaultValue = "",
-        Accessibility accessibility = Accessibility.NotApplicable
+        Accessibility accessibility = Accessibility.NotApplicable,
+        bool isNew = false
     )
     {
         return new MVVMGeneratedMemberModel(
@@ -73,6 +85,7 @@ internal sealed record MVVMGeneratedMemberModel(
             typeName,
             name,
             accessibility,
+            IsNew: isNew,
             Comment: string.Empty,
             DefaultValue: defaultValue,
             PropertyGetContent: string.Empty,
@@ -87,7 +100,8 @@ internal sealed record MVVMGeneratedMemberModel(
         string name,
         string getContent,
         Accessibility accessibility = Accessibility.NotApplicable,
-        string comment = ""
+        string comment = "",
+        bool isNew = false
     )
     {
         return new MVVMGeneratedMemberModel(
@@ -95,6 +109,7 @@ internal sealed record MVVMGeneratedMemberModel(
             typeName,
             name,
             accessibility,
+            IsNew: isNew,
             Comment: comment,
             DefaultValue: string.Empty,
             PropertyGetContent: getContent,
@@ -110,7 +125,8 @@ internal sealed record MVVMGeneratedMemberModel(
         EquatableArray<string> contents,
         Accessibility accessibility = Accessibility.NotApplicable,
         MethodGenerateType generateType = MethodGenerateType.None,
-        EquatableArray<MVVMParameterModel> parameters = default
+        EquatableArray<MVVMParameterModel> parameters = default,
+        bool isNew = false
     )
     {
         return new MVVMGeneratedMemberModel(
@@ -118,6 +134,7 @@ internal sealed record MVVMGeneratedMemberModel(
             returnTypeName,
             name,
             accessibility,
+            IsNew: isNew,
             Comment: string.Empty,
             DefaultValue: string.Empty,
             PropertyGetContent: string.Empty,
@@ -137,6 +154,7 @@ internal sealed record MVVMGeneratedMemberModel(
             return new FieldGenerateInfo(TypeName, Name)
             {
                 Accessibility = Accessibility,
+                IsNew = IsNew,
                 Default = DefaultValue,
             };
         }
@@ -147,12 +165,14 @@ internal sealed record MVVMGeneratedMemberModel(
             {
                 Comment = Comment,
                 Accessibility = Accessibility,
+                IsNew = IsNew,
             };
         }
 
         var method = new MethodGenerateInfo(TypeName, Name, Contents)
         {
             Accessibility = Accessibility,
+            IsNew = IsNew,
             GenerateType = MethodGenerateType,
         };
         if (Parameters.IsEmpty is false)

@@ -45,7 +45,7 @@ public sealed class MVVMGenerator : IIncrementalGenerator
         var assemblyName = context
             .CompilationProvider.Select(
                 static (compilation, _) =>
-                    (compilation.AssemblyName ?? string.Empty).Replace(".", "_")
+                    ChangeArgsCache.SanitizeAssemblyName(compilation.AssemblyName)
             )
             .WithTrackingName("MVVMAssemblyName");
 
@@ -98,23 +98,21 @@ public sealed class MVVMGenerator : IIncrementalGenerator
         )
             return null;
 
-        var nonPartialDeclaration = classSymbol
-            .DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancellationToken))
-            .OfType<ClassDeclarationSyntax>()
-            .FirstOrDefault(d => d.Modifiers.Any(SyntaxKind.PartialKeyword) is false);
-
-        // 如果任一声明不是分部类型, 仅上报诊断而不生成源码
-        if (nonPartialDeclaration is not null)
+        // 检查目标类及所有外层嵌套类型是否均为 partial
+        var nonPartialLocation = FindNonPartialLocation(classSymbol, cancellationToken);
+        if (nonPartialLocation is not null)
         {
             return new MVVMClassModel(
                 HintName: classSymbol.GetSafeHintName(),
                 Namespace: classSymbol.ContainingNamespace.IsGlobalNamespace
                     ? null
                     : classSymbol.ContainingNamespace.ToDisplayString(),
+                ContainingTypes: EquatableArray<MVVMContainingTypeModel>.Empty,
                 TypeName: $"{classSymbol.Name}{declaredClass.TypeParameterList}",
-                FullTypeName: classSymbol.GetFullName(),
+                FullTypeName: classSymbol.GetGlobalFullName(includeNullability: false),
                 Accessibility: classSymbol.DeclaredAccessibility,
                 IsAbstract: classSymbol.IsAbstract,
+                HasSameNameBaseType: false,
                 Usings: string.Empty,
                 ConstraintClauses: string.Empty,
                 HelperObjectName: string.Empty,
@@ -127,27 +125,44 @@ public sealed class MVVMGenerator : IIncrementalGenerator
                 Diagnostics: new EquatableArray<DiagnosticInfo>(
                     new[]
                     {
-                        DiagnosticInfo.Create(
-                            MVVMDescriptors.NotPartialClass,
-                            nonPartialDeclaration.Identifier.GetLocation()
-                        ),
+                        DiagnosticInfo.Create(MVVMDescriptors.NotPartialClass, nonPartialLocation),
                     }
                 )
             );
         }
 
-        var assemblyName = (
-            syntaxContext.SemanticModel.Compilation.AssemblyName ?? string.Empty
-        ).Replace(".", "_");
+        var assemblyName = ChangeArgsCache.SanitizeAssemblyName(
+            syntaxContext.SemanticModel.Compilation.AssemblyName
+        );
         var classInfo = new ClassInfo(assemblyName, declaredClass, classSymbol);
 
-        NotifyPropertyChangeFromGenerator.Generate(classInfo);
+        // 两阶段执行: 先分析并收集所有依赖与回调边, 再统一生成方法体
+        var notifyPropertyChangeFromGenerator = new NotifyPropertyChangeFromGenerator(classInfo);
+        var notifyInfos = notifyPropertyChangeFromGenerator.Analyze();
         RelayCommandGenerator.Generate(classInfo);
+        notifyPropertyChangeFromGenerator.Emit(notifyInfos);
         ObservablePropertyGenerator.Generate(classInfo);
         ObservableAsPropertyGenerator.Generate(classInfo);
         NotifyCanExecuteChangedForGenerator.Generate(classInfo);
 
         return classInfo.ToModel();
+    }
+
+    private static Location? FindNonPartialLocation(
+        INamedTypeSymbol classSymbol,
+        CancellationToken cancellationToken
+    )
+    {
+        for (var current = classSymbol; current is not null; current = current.ContainingType)
+        {
+            var nonPartialDecl = current
+                .DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancellationToken))
+                .OfType<TypeDeclarationSyntax>()
+                .FirstOrDefault(d => d.Modifiers.Any(SyntaxKind.PartialKeyword) is false);
+            if (nonPartialDecl is not null)
+                return nonPartialDecl.Identifier.GetLocation();
+        }
+        return null;
     }
 
     private static ChangeArgsCacheModel? BuildChangeArgsCacheModel(

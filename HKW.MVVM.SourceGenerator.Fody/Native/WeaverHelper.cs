@@ -4,103 +4,171 @@ using Mono.Cecil.Rocks;
 
 namespace HKW.MVVM.SourceGenerator.Fody;
 
-internal static class WeaverHelper
+/// <summary>
+/// 单次 Fody 编织执行的隔离上下文, 避免 MSBuild 节点复用或多目标并行构建时的全局静态状态污染
+/// </summary>
+internal sealed class WeaverContext
 {
-    public static bool Initialize(
+    private WeaverContext(
         ModuleDefinition moduleDefinition,
         ModuleWeaverLogger logger,
-        Func<string, TypeDefinition> findTypeDefinition
+        AssemblyNameReference mvvmToolkit,
+        AssemblyNameReference hkwMvvmSourceGenerator,
+        AssemblyNameReference? hkwMvvm,
+        TypeDefinition observableObject,
+        TypeReference observablePropertyAttribute,
+        TypeReference notifyPropertyChangeFromAttribute,
+        TypeReference observableAsPropertyAttribute,
+        TypeReference? observableAsPropertyHelper,
+        MethodReference? observableAsPropertyHelperGetValue,
+        MethodReference generatedCodeConstructor,
+        MethodReference debuggerBrowsableConstructor
     )
     {
         ModuleDefinition = moduleDefinition;
         Logger = logger;
+        MVVMToolkit = mvvmToolkit;
+        HKWMVVMSourceGenerator = hkwMvvmSourceGenerator;
+        HKWMVVM = hkwMvvm;
+        ObservableObject = observableObject;
+        ObservablePropertyAttribute = observablePropertyAttribute;
+        NotifyPropertyChangeFromAttribute = notifyPropertyChangeFromAttribute;
+        ObservableAsPropertyAttribute = observableAsPropertyAttribute;
+        ObservableAsPropertyHelper = observableAsPropertyHelper;
+        ObservableAsPropertyHelperGetValue = observableAsPropertyHelperGetValue;
+        _generatedCodeConstructor = generatedCodeConstructor;
+        _debuggerBrowsableConstructor = debuggerBrowsableConstructor;
+    }
 
+    private readonly MethodReference _generatedCodeConstructor;
+    private readonly MethodReference _debuggerBrowsableConstructor;
+
+    public ModuleDefinition ModuleDefinition { get; }
+    public ModuleWeaverLogger Logger { get; }
+    public AssemblyNameReference MVVMToolkit { get; }
+    public AssemblyNameReference? HKWMVVM { get; }
+    public AssemblyNameReference HKWMVVMSourceGenerator { get; }
+    public TypeDefinition ObservableObject { get; }
+    public TypeReference ObservablePropertyAttribute { get; }
+    public TypeReference NotifyPropertyChangeFromAttribute { get; }
+    public TypeReference ObservableAsPropertyAttribute { get; }
+    public TypeReference? ObservableAsPropertyHelper { get; }
+    public MethodReference? ObservableAsPropertyHelperGetValue { get; }
+
+    public static WeaverContext? TryCreate(
+        ModuleDefinition moduleDefinition,
+        ModuleWeaverLogger logger,
+        Func<string, TypeDefinition?> findTypeDefinition
+    )
+    {
         var observableObject = findTypeDefinition(
             "CommunityToolkit.Mvvm.ComponentModel.ObservableObject"
         );
         if (observableObject is null)
         {
-            Logger.LogError(
-                "Could not find CommunityToolkit.Mvvm.ComponentModel.ObservableObject in the dependency graph."
+            // 纯 DI 项目不引用 CommunityToolkit.Mvvm 时优雅跳过 MVVM 编织, 不中断构建
+            logger.LogInfo(
+                "CommunityToolkit.Mvvm.ComponentModel.ObservableObject was not found in the dependency graph; skipping MVVM weaving."
             );
-            return false;
+            return null;
         }
-        ObservableObject = observableObject;
-        MVVMToolkit = observableObject.Module.Assembly.Name;
+        var mvvmToolkit = observableObject.Module.Assembly.Name;
+        logger.LogInfo($"{mvvmToolkit.Name} {mvvmToolkit.Version}");
 
-        Logger.LogInfo($"{MVVMToolkit.Name} {MVVMToolkit.Version}");
-
+        AssemblyNameReference? hkwMvvmSourceGenerator;
         if (moduleDefinition.Assembly.Name.Name == "HKW.MVVM.SourceGenerator")
         {
-            HKWMVVMSourceGenerator = moduleDefinition.Assembly.Name;
+            hkwMvvmSourceGenerator = moduleDefinition.Assembly.Name;
         }
         else
         {
-            HKWMVVMSourceGenerator = moduleDefinition
-                .AssemblyReferences.Where(x => x.Name == "HKW.MVVM.SourceGenerator")
-                .OrderByDescending(x => x.Version)
+            hkwMvvmSourceGenerator = moduleDefinition
+                .AssemblyReferences.Where(static x => x.Name == "HKW.MVVM.SourceGenerator")
+                .OrderByDescending(static x => x.Version)
                 .FirstOrDefault();
-            if (HKWMVVMSourceGenerator is null)
+            if (hkwMvvmSourceGenerator is null)
             {
-                Logger.LogError(
-                    "Could not find assembly: HKW.MVVM.SourceGenerator ("
-                        + string.Join(", ", moduleDefinition.AssemblyReferences.Select(x => x.Name))
-                        + ")"
+                logger.LogInfo(
+                    "Assembly HKW.MVVM.SourceGenerator is not referenced by the target module; skipping MVVM weaving."
+                );
+                return null;
+            }
+        }
+        logger.LogInfo($"{hkwMvvmSourceGenerator.Name} {hkwMvvmSourceGenerator.Version}");
+
+        var observablePropertyAttrDef = findTypeDefinition(
+            "CommunityToolkit.Mvvm.ComponentModel.ObservablePropertyAttribute"
+        );
+        var notifyPropertyChangeFromAttrDef = findTypeDefinition(
+            "HKW.MVVM.SourceGenerator.NotifyPropertyChangeFromAttribute"
+        );
+        var observableAsPropertyAttrDef = findTypeDefinition(
+            "HKW.MVVM.SourceGenerator.ObservableAsPropertyAttribute"
+        );
+        if (
+            observablePropertyAttrDef is null
+            || notifyPropertyChangeFromAttrDef is null
+            || observableAsPropertyAttrDef is null
+        )
+        {
+            logger.LogInfo("Required MVVM attribute definitions were not found; skipping weaving.");
+            return null;
+        }
+
+        var observablePropertyAttribute = moduleDefinition.ImportReference(
+            observablePropertyAttrDef
+        );
+        var notifyPropertyChangeFromAttribute = moduleDefinition.ImportReference(
+            notifyPropertyChangeFromAttrDef
+        );
+        var observableAsPropertyAttribute = moduleDefinition.ImportReference(
+            observableAsPropertyAttrDef
+        );
+
+        var hkwMvvm = moduleDefinition
+            .AssemblyReferences.Where(static x => x.Name == "HKW.MVVM")
+            .OrderByDescending(static x => x.Version)
+            .FirstOrDefault();
+
+        TypeReference? observableAsPropertyHelper = null;
+        MethodReference? observableAsPropertyHelperGetValue = null;
+        if (hkwMvvm is not null)
+        {
+            var oaphDef = findTypeDefinition("HKW.MVVM.ObservableAsPropertyHelper`1");
+            if (oaphDef is not null)
+            {
+                observableAsPropertyHelper = moduleDefinition.ImportReference(oaphDef);
+                observableAsPropertyHelperGetValue = moduleDefinition.ImportReference(
+                    oaphDef.Properties.Single(static x => x.Name == "Value").GetMethod
                 );
             }
         }
-        Logger.LogInfo($"{HKWMVVMSourceGenerator!.Name} {HKWMVVMSourceGenerator.Version}");
 
-        ObservablePropertyAttribute = ModuleDefinition.ImportReference(
-            findTypeDefinition("CommunityToolkit.Mvvm.ComponentModel.ObservablePropertyAttribute")
-        );
-
-        NotifyPropertyChangeFromAttribute = ModuleDefinition.ImportReference(
-            findTypeDefinition("HKW.MVVM.SourceGenerator.NotifyPropertyChangeFromAttribute")
-        );
-
-        HKWMVVM = moduleDefinition
-            .AssemblyReferences.Where(x => x.Name == "HKW.MVVM")
-            .OrderByDescending(x => x.Version)
-            .FirstOrDefault();
-
-        ObservableAsPropertyAttribute = ModuleDefinition.ImportReference(
-            findTypeDefinition("HKW.MVVM.SourceGenerator.ObservableAsPropertyAttribute")
-        );
-
-        if (HKWMVVM is not null)
-        {
-            ObservableAsPropertyHelper = ModuleDefinition.ImportReference(
-                findTypeDefinition("HKW.MVVM.ObservableAsPropertyHelper`1")
-            );
-        }
-
-        InitializeGeneratedCodeAttribute(ModuleDefinition, findTypeDefinition);
-        return true;
-    }
-
-    private static void InitializeGeneratedCodeAttribute(
-        ModuleDefinition moduleDefinition,
-        Func<string, TypeDefinition> findTypeDefinition
-    )
-    {
-        // Resolve against the target framework, not the build host's runtime assemblies.
+        // 从目标框架解析特性类型, 避免通过构建宿主运行时反射导入导致跨框架解析失败
         var generatedCodeType = findTypeDefinition(
             "System.CodeDom.Compiler.GeneratedCodeAttribute"
         );
         var debuggerBrowsableType = findTypeDefinition(
             "System.Diagnostics.DebuggerBrowsableAttribute"
         );
+        if (generatedCodeType is null || debuggerBrowsableType is null)
+        {
+            logger.LogError(
+                "Could not resolve GeneratedCodeAttribute or DebuggerBrowsableAttribute in target framework."
+            );
+            return null;
+        }
+
         var generatedCodeConstructor = moduleDefinition.ImportReference(
-            generatedCodeType.Methods.Single(x =>
+            generatedCodeType.Methods.Single(static x =>
                 x.IsConstructor
                 && x.IsStatic is false
                 && x.Parameters.Count == 2
-                && x.Parameters.All(p => p.ParameterType.FullName == "System.String")
+                && x.Parameters.All(static p => p.ParameterType.FullName == "System.String")
             )
         );
         var debuggerBrowsableConstructor = moduleDefinition.ImportReference(
-            debuggerBrowsableType.Methods.Single(x =>
+            debuggerBrowsableType.Methods.Single(static x =>
                 x.IsConstructor
                 && x.IsStatic is false
                 && x.Parameters.Count == 1
@@ -109,46 +177,48 @@ internal static class WeaverHelper
             )
         );
 
-        GeneratedCodeAttribute = new CustomAttribute(generatedCodeConstructor);
-        GeneratedCodeAttribute.ConstructorArguments.Add(
+        return new WeaverContext(
+            moduleDefinition,
+            logger,
+            mvvmToolkit,
+            hkwMvvmSourceGenerator,
+            hkwMvvm,
+            observableObject,
+            observablePropertyAttribute,
+            notifyPropertyChangeFromAttribute,
+            observableAsPropertyAttribute,
+            observableAsPropertyHelper,
+            observableAsPropertyHelperGetValue,
+            generatedCodeConstructor,
+            debuggerBrowsableConstructor
+        );
+    }
+
+    public void AddGeneratedCodeAttribute(FieldDefinition field)
+    {
+        var generatedCodeAttribute = new CustomAttribute(_generatedCodeConstructor);
+        generatedCodeAttribute.ConstructorArguments.Add(
             new CustomAttributeArgument(
-                moduleDefinition.TypeSystem.String,
+                ModuleDefinition.TypeSystem.String,
                 HKWMVVMSourceGenerator.Name
             )
         );
-        GeneratedCodeAttribute.ConstructorArguments.Add(
+        generatedCodeAttribute.ConstructorArguments.Add(
             new CustomAttributeArgument(
-                moduleDefinition.TypeSystem.String,
+                ModuleDefinition.TypeSystem.String,
                 HKWMVVMSourceGenerator.Version?.ToString() ?? string.Empty
             )
         );
 
-        DebuggerBrowsableAttribute = new CustomAttribute(debuggerBrowsableConstructor);
-        DebuggerBrowsableAttribute.ConstructorArguments.Add(
+        var debuggerBrowsableAttribute = new CustomAttribute(_debuggerBrowsableConstructor);
+        debuggerBrowsableAttribute.ConstructorArguments.Add(
             new CustomAttributeArgument(
-                debuggerBrowsableConstructor.Parameters[0].ParameterType,
+                _debuggerBrowsableConstructor.Parameters[0].ParameterType,
                 (int)DebuggerBrowsableState.Never
             )
         );
+
+        field.CustomAttributes.Add(generatedCodeAttribute);
+        field.CustomAttributes.Add(debuggerBrowsableAttribute);
     }
-
-    private static CustomAttribute? GeneratedCodeAttribute { get; set; }
-    private static CustomAttribute? DebuggerBrowsableAttribute { get; set; }
-
-    public static void AddGeneratedCodeAttribute(FieldDefinition field)
-    {
-        field.CustomAttributes.Add(GeneratedCodeAttribute);
-        field.CustomAttributes.Add(DebuggerBrowsableAttribute);
-    }
-
-    public static ModuleDefinition ModuleDefinition { get; private set; } = null!;
-    public static ModuleWeaverLogger Logger { get; private set; } = null!;
-    public static AssemblyNameReference MVVMToolkit { get; private set; } = null!;
-    public static AssemblyNameReference? HKWMVVM { get; private set; } = null!;
-    public static AssemblyNameReference HKWMVVMSourceGenerator { get; private set; } = null!;
-    public static TypeDefinition ObservableObject { get; private set; } = null!;
-    public static TypeReference ObservablePropertyAttribute { get; private set; } = null!;
-    public static TypeReference NotifyPropertyChangeFromAttribute { get; private set; } = null!;
-    public static TypeReference ObservableAsPropertyAttribute { get; private set; } = null!;
-    public static TypeReference ObservableAsPropertyHelper { get; private set; } = null!;
 }

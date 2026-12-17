@@ -1,6 +1,9 @@
 ﻿using System.ComponentModel;
+using System.Linq;
 using HKW.SourceGeneratorUtils;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace HKW.MVVM.SourceGenerator;
 
@@ -36,15 +39,25 @@ internal sealed class ObservablePropertyGenerator
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.AttributePropertyNotHaveSetMethod,
-                propertySymbol.Locations[0],
+                propertySymbol.Locations.FirstOrDefault(),
                 nameof(MVVMGenerator.ObservablePropertyAttribute)
             );
             return;
         }
-        var typeName = propertySymbol.Type.GetFullName();
+        if (IsAutoImplementedProperty(propertySymbol) is false)
+        {
+            _classInfo.ReportDiagnostic(
+                MVVMDescriptors.ObservablePropertyNotAutoProperty,
+                propertySymbol.Locations.FirstOrDefault(),
+                propertySymbol.Name
+            );
+            return;
+        }
 
-        GeneratePartialMethod(propertySymbol);
-        var contents = GenerateSetMethodContexts(propertySymbol);
+        var typeName = propertySymbol.Type.GetGlobalFullName(includeNullability: true);
+
+        GeneratePartialMethod(propertySymbol, typeName);
+        var contents = GenerateSetMethodContexts(propertySymbol, typeName);
 
         _classInfo.HelperMembers.Add(
             MVVMGeneratedMemberModel.CreateMethod(
@@ -63,17 +76,49 @@ internal sealed class ObservablePropertyGenerator
         );
     }
 
-    public List<string> GenerateSetMethodContexts(IPropertySymbol property)
+    private static bool IsAutoImplementedProperty(IPropertySymbol propertySymbol)
+    {
+        if (propertySymbol.GetMethod is null || propertySymbol.SetMethod is null)
+            return false;
+
+        foreach (var syntaxRef in propertySymbol.DeclaringSyntaxReferences)
+        {
+            if (syntaxRef.GetSyntax() is not PropertyDeclarationSyntax propertySyntax)
+                continue;
+            if (propertySyntax.AccessorList is null)
+                return false;
+
+            var accessors = propertySyntax.AccessorList.Accessors;
+            var hasAutoGet = false;
+            var hasAutoSet = false;
+            foreach (var accessor in accessors)
+            {
+                if (accessor.Body is not null || accessor.ExpressionBody is not null)
+                    return false;
+                if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+                    hasAutoGet = true;
+                else if (
+                    accessor.IsKind(SyntaxKind.SetAccessorDeclaration)
+                    || accessor.IsKind(SyntaxKind.InitAccessorDeclaration)
+                )
+                    hasAutoSet = true;
+            }
+            return hasAutoGet && hasAutoSet;
+        }
+        return false;
+    }
+
+    public List<string> GenerateSetMethodContexts(IPropertySymbol property, string typeName)
     {
         var contents = new List<string>();
         contents.Add(
-            $"if (global::System.Collections.Generic.EqualityComparer<{property.Type.GetFullName()}>.Default.Equals(backingField, newValue))"
+            $"if (global::System.Collections.Generic.EqualityComparer<{typeName}>.Default.Equals(backingField, newValue))"
         );
         contents.Add("    return;");
         contents.Add("var oldValue = backingField;");
         contents.Add("var cancel = false;");
         contents.Add(
-            $"{ClassInfo.SourceName}.On{property.Name}Changing(oldValue,newValue,ref cancel);"
+            $"{ClassInfo.SourceName}.On{property.Name}Changing(oldValue, newValue, ref cancel);"
         );
         contents.Add("if (cancel)");
         contents.Add("{");
@@ -101,7 +146,7 @@ internal sealed class ObservablePropertyGenerator
         contents.Add("backingField = newValue;");
         contents.Add("");
 
-        contents.Add($"{ClassInfo.SourceName}.On{property.Name}Changed(oldValue,newValue);");
+        contents.Add($"{ClassInfo.SourceName}.On{property.Name}Changed(oldValue, newValue);");
         contents.Add(
             $"{ClassInfo.SourceName}.OnPropertyChanged({_classInfo.GetChangedArgs(property.Name)});"
         );
@@ -120,9 +165,8 @@ internal sealed class ObservablePropertyGenerator
         return contents;
     }
 
-    public void GeneratePartialMethod(IPropertySymbol property)
+    public void GeneratePartialMethod(IPropertySymbol property, string typeName)
     {
-        var typeName = property.Type.GetFullName();
         _classInfo.Members.Add(
             MVVMGeneratedMemberModel.CreateMethod(
                 GeneratorHelper.VoidName,

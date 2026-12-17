@@ -16,31 +16,47 @@ namespace HKW.MVVM.SourceGenerator.Fody;
 /// <seealso cref="BaseModuleWeaver" />
 public class ModuleWeaver : BaseModuleWeaver
 {
-    internal static ModuleWeaverLogger Logger { get; private set; } = null!;
-
     /// <inheritdoc/>
     public override void Execute()
     {
-        //Debugger.Launch();
-        Logger = new ModuleWeaverLogger(this, false);
-
-        if (WeaverHelper.Initialize(ModuleDefinition, Logger, FindTypeDefinition) is false)
+        var logger = new ModuleWeaverLogger(this, false);
+        var context = WeaverContext.TryCreate(ModuleDefinition, logger, FindTypeDefinition);
+        if (context is null)
             return;
 
-        // 筛选所有 ObservableObject 的子类
+        // 筛选所有 ObservableObject 的子类, 并仅对实际包含待编织属性的类型执行编织
         var classArray = ModuleDefinition
             .GetAllTypes()
             .Where(x =>
-                x.BaseType is not null && WeaverHelper.ObservableObject.IsAssignableFrom(x.BaseType)
+                x.BaseType is not null
+                && context.ObservableObject.IsAssignableFrom(x.BaseType)
+                && NeedsWeaving(context, x)
             )
             .ToArray();
         foreach (var classType in classArray)
         {
-            var classInfo = new ClassInfo(classType);
+            var classInfo = new ClassInfo(context, classType);
             ObservablePropertyWeaver.Weave(classInfo);
             NotifyPropertyChangeFromWeaver.Weave(classInfo);
             ObservableAsPropertyWeaver.Weave(classInfo);
         }
+    }
+
+    private static bool NeedsWeaving(WeaverContext context, TypeDefinition type)
+    {
+        foreach (var property in type.Properties)
+        {
+            if (property.IsDefined(context.ObservablePropertyAttribute))
+                return true;
+            if (property.IsDefined(context.ObservableAsPropertyAttribute))
+                return true;
+            if (
+                property.IsDefined(context.NotifyPropertyChangeFromAttribute)
+                && NotifyPropertyChangeFromWeaver.IsCacheEnabled(context, property)
+            )
+                return true;
+        }
+        return false;
     }
 
     /// <inheritdoc/>

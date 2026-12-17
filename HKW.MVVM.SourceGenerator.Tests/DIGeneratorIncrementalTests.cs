@@ -189,4 +189,197 @@ public sealed class DIGeneratorIncrementalTests
         var diagnostic = result.Diagnostics.Single(static d => d.Id == "DI009");
         Assert.AreEqual(DiagnosticSeverity.Warning, diagnostic.Severity);
     }
+
+    [TestMethod]
+    public void Diagnostics_SingletonAndLazySingletonDuplicate_ReportsDI009()
+    {
+        const string source = """
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed class DupSingleton;
+
+            public sealed partial class DupSingletonServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    RegisterSingleton<DupSingleton>();
+                    RegisterLazySingleton<DupSingleton>();
+                }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
+        var diagnostic = result.Diagnostics.Single(static d => d.Id == "DI009");
+        Assert.AreEqual(DiagnosticSeverity.Warning, diagnostic.Severity);
+    }
+
+    [TestMethod]
+    public void NullableDependencyParameters_StripTopLevelNullableForTypeofAndResolution()
+    {
+        const string source = """
+            #nullable enable
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed class Dep;
+
+            public sealed class Consumer(Dep? dep)
+            {
+                public Dep? Dep { get; } = dep;
+
+                [DIProperty]
+                public Dep? PropDep { get; set; }
+
+                [DIMethod]
+                internal void Init(Dep? methodDep) { }
+            }
+
+            public sealed partial class NullableServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    Register<Dep>();
+                    Register<Consumer>();
+                }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
+        result.ThrowIfErrors();
+
+        var generated = result.GetGeneratedSources().Single().Value;
+        Assert.IsFalse(generated.Contains("typeof(global::SampleApp.Dep?)"));
+        StringAssert.Contains(
+            generated,
+            "GetRequiredService<global::SampleApp.Dep>(serviceProvider)"
+        );
+    }
+
+    [TestMethod]
+    public void Diagnostics_AllRemainingDiRulesReportExpectedDiagnostics()
+    {
+        const string source = """
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed class MultiCtor
+            {
+                public MultiCtor() { }
+                public MultiCtor(int x) { }
+            }
+
+            public sealed class PrivateCtor
+            {
+                private PrivateCtor() { }
+            }
+
+            public abstract class AbstractImpl;
+
+            public interface IServiceA;
+            public sealed class UnrelatedImpl;
+
+            public sealed class ReadOnlyPropService
+            {
+                [DIProperty]
+                public string ReadOnly { get; } = string.Empty;
+            }
+
+            public sealed class BadMethodService
+            {
+                [DIMethod]
+                private void PrivateMethod() { }
+            }
+
+            public sealed partial class AllDiagServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    Register<MultiCtor>();
+                    Register<PrivateCtor>();
+                    Register<AbstractImpl>();
+                    Register<ReadOnlyPropService>();
+                    Register<BadMethodService>();
+                    BadGenericName<MultiCtor>();
+                    CountMismatch<MultiCtor>();
+                }
+
+                [DICustomServiceRegistrar("NonExistent")]
+                private void BadGenericName<T>() where T : class { }
+
+                [DICustomServiceRegistrar([nameof(T)], [DIServiceRegistration.Normal, DIServiceRegistration.Scoped])]
+                private void CountMismatch<T>() where T : class { }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
+        var di001 = result.Diagnostics.Single(static d => d.Id == "DI001");
+        StringAssert.Contains(di001.GetMessage(), "[DIConstructor]");
+
+        var ids = result.Diagnostics.Select(static d => d.Id).ToHashSet();
+        CollectionAssert.IsSubsetOf(
+            new[] { "DI001", "DI002", "DI003", "DI004", "DI007", "DI008", "DI012" },
+            ids.ToArray()
+        );
+    }
+
+    [TestMethod]
+    public void Diagnostics_CrossAssemblyInternalConstructor_ReportsDI003()
+    {
+        var externalTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+            """
+            namespace ExternalLib;
+            public sealed class ExternalInternalCtor
+            {
+                internal ExternalInternalCtor() { }
+            }
+            """
+        );
+        var externalCompilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+            "ExternalLib",
+            [externalTree],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary
+            )
+        );
+        using var peStream = new MemoryStream();
+        var emitResult = externalCompilation.Emit(peStream);
+        Assert.IsTrue(emitResult.Success);
+        peStream.Position = 0;
+        var externalRef = MetadataReference.CreateFromStream(peStream);
+
+        const string source = """
+            using ExternalLib;
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed partial class ExternalServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    Register<ExternalInternalCtor>();
+                }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<DIGenerator>(
+            [source],
+            [.. AdditionalReferences, externalRef]
+        );
+        var di003 = result.Diagnostics.SingleOrDefault(static d => d.Id == "DI003");
+        Assert.IsNotNull(
+            di003,
+            $"Expected DI003, actual diagnostics: [{string.Join(", ", result.Diagnostics.Select(static d => d.ToString()))}], compilation errors: [{string.Join(", ", result.OutputCompilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error).Select(static d => d.ToString()))}]"
+        );
+        Assert.AreEqual(DiagnosticSeverity.Error, di003.Severity);
+    }
 }
