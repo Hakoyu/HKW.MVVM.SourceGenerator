@@ -1,7 +1,9 @@
-using System.CodeDom.Compiler;
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.ComponentModel;
-using System.Diagnostics;
-using System.Reflection;
+using System.Linq;
+using System.Threading;
 using HKW.SourceGeneratorUtils;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -10,7 +12,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace HKW.MVVM.SourceGenerator;
 
 [Generator]
-internal sealed class MVVMGenerator : IIncrementalGenerator
+public sealed class MVVMGenerator : IIncrementalGenerator
 {
     public const string ObservablePropertyAttribute =
         "global::CommunityToolkit.Mvvm.ComponentModel.ObservablePropertyAttribute";
@@ -30,7 +32,7 @@ internal sealed class MVVMGenerator : IIncrementalGenerator
     public const string ObservableAsPropertyAttribute =
         "global::HKW.MVVM.SourceGenerator.ObservableAsPropertyAttribute";
 
-    public static GeneratorContext GeneratorContext { get; } =
+    internal static GeneratorContext GeneratorContext { get; } =
         GeneratorContext.ForType<MVVMGenerator>();
 
     public static string PropertyChangingEventArgs { get; } =
@@ -40,111 +42,136 @@ internal sealed class MVVMGenerator : IIncrementalGenerator
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var observableClasses = context
-            .SyntaxProvider.CreateSyntaxProvider<SyntaxTree>(
+        var assemblyName = context
+            .CompilationProvider.Select(
+                static (compilation, _) =>
+                    (compilation.AssemblyName ?? string.Empty).Replace(".", "_")
+            )
+            .WithTrackingName("MVVMAssemblyName");
+
+        var classModels = context
+            .SyntaxProvider.CreateSyntaxProvider(
                 static (node, _) => node is ClassDeclarationSyntax,
-                static (syntaxContext, _) =>
-                {
-                    var declaredClass = (ClassDeclarationSyntax)syntaxContext.Node;
-                    var classSymbol = syntaxContext.SemanticModel.GetDeclaredSymbol(declaredClass)!;
-
-                    // 如果没有继承ObservableObject,则为null
-                    return classSymbol.InheritedFrom(MVVMGenerator.ObservableObject)
-                        ? declaredClass.SyntaxTree
-                        : null!;
-                }
+                static (syntaxContext, ct) => ExtractClassModel(syntaxContext, ct)
             )
-            .Where(static syntaxTree => syntaxTree is not null)
-            .Select(static (syntaxTree, _) => syntaxTree)
-            .Collect();
+            .Where(static model => model is not null)
+            .Select(static (model, _) => model!)
+            .WithTrackingName("MVVMClasses");
 
-        context.RegisterSourceOutput(
-            context.CompilationProvider.Combine(observableClasses),
-            static (spc, input) =>
-            {
-                var changeArgsCache = new ChangeArgsCache(input.Left);
-                foreach (var syntaxTree in input.Right.Distinct())
-                {
-                    ParseSyntaxTree(spc, input.Left, syntaxTree, changeArgsCache);
-                }
-
-                changeArgsCache.WriteTo(spc);
-            }
+        context.RegisterSourceOutput(classModels, static (spc, model) =>
+            ClassSourceWriter.Execute(spc, model)
         );
+
+        var changeArgsCache = assemblyName
+            .Combine(classModels.Collect())
+            .Select(static (input, _) => BuildChangeArgsCacheModel(input.Left, input.Right))
+            .WithTrackingName("MVVMChangeArgsCache");
+
+        context.RegisterSourceOutput(changeArgsCache, static (spc, model) =>
+        {
+            if (model is not null)
+                ChangeArgsCache.WriteTo(spc, model);
+        });
     }
 
-    private static void ParseSyntaxTree(
-        SourceProductionContext productionContext,
-        Compilation compilation,
-        SyntaxTree syntaxTree,
-        ChangeArgsCache changeArgsCache
+    private static MVVMClassModel? ExtractClassModel(
+        GeneratorSyntaxContext syntaxContext,
+        CancellationToken cancellationToken
     )
     {
-        var semanticModel = compilation.GetSemanticModel(syntaxTree);
-        var declaredClasses = syntaxTree
-            .GetRoot(CancellationToken.None)
-            .DescendantNodesAndSelf()
-            .OfType<ClassDeclarationSyntax>();
-        foreach (var declaredClass in declaredClasses)
-        {
-            if (
-                ClassValidator(
-                    productionContext,
-                    compilation,
-                    syntaxTree,
-                    semanticModel,
-                    declaredClass
-                )
-                is not ClassInfo classInfo
-            )
-                continue;
-            classInfo.ChangeArgsCache = changeArgsCache;
-
-            NotifyPropertyChangeFromGenerator.Generate(classInfo);
-            RelayCommandGenerator.Generate(classInfo);
-            ObservablePropertyGenerator.Generate(classInfo);
-            ObservableAsPropertyGenerator.Generate(classInfo);
-            NotifyCanExecuteChangedForGenerator.Generate(classInfo);
-
-            ClassSourceWriter.Execute(classInfo);
-        }
-    }
-
-    private static ClassInfo? ClassValidator(
-        SourceProductionContext productionContext,
-        Compilation compilation,
-        SyntaxTree syntaxTree,
-        SemanticModel semanticModel,
-        ClassDeclarationSyntax declaredClass
-    )
-    {
-        var classSymbol = (INamedTypeSymbol)
-            ModelExtensions.GetDeclaredSymbol(
-                semanticModel,
-                declaredClass,
-                CancellationToken.None
-            )!;
-        if (classSymbol.InheritedFrom(MVVMGenerator.ObservableObject) is false)
-            return null; // 如果没有继承ObservableObject,则跳过
-
-        // 如果不是分布类型,则触发异常
-        if (declaredClass.Modifiers.Any(SyntaxKind.PartialKeyword) is false)
-        {
-            var diagnostic = Diagnostic.Create(
-                MVVMDescriptors.NotPartialClass,
-                classSymbol.Locations[0]
-            );
-            productionContext.ReportDiagnostic(diagnostic);
+        var declaredClass = (ClassDeclarationSyntax)syntaxContext.Node;
+        if (
+            syntaxContext.SemanticModel.GetDeclaredSymbol(declaredClass, cancellationToken)
+            is not INamedTypeSymbol classSymbol
+        )
             return null;
+
+        // 如果没有继承 ObservableObject, 则跳过
+        if (classSymbol.InheritedFrom(ObservableObject) is false)
+            return null;
+
+        // 对分部类只在首个声明语法节点上生成一次, 避免重复 HintName
+        var firstSyntaxRef = classSymbol.DeclaringSyntaxReferences.FirstOrDefault();
+        if (
+            firstSyntaxRef is not null
+            && ReferenceEquals(firstSyntaxRef.GetSyntax(cancellationToken), declaredClass) is false
+        )
+            return null;
+
+        var nonPartialDeclaration = classSymbol
+            .DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancellationToken))
+            .OfType<ClassDeclarationSyntax>()
+            .FirstOrDefault(d => d.Modifiers.Any(SyntaxKind.PartialKeyword) is false);
+
+        // 如果任一声明不是分部类型, 仅上报诊断而不生成源码
+        if (nonPartialDeclaration is not null)
+        {
+            return new MVVMClassModel(
+                HintName: classSymbol.GetSafeHintName(),
+                Namespace: classSymbol.ContainingNamespace.IsGlobalNamespace
+                    ? null
+                    : classSymbol.ContainingNamespace.ToDisplayString(),
+                TypeName: $"{classSymbol.Name}{declaredClass.TypeParameterList}",
+                FullTypeName: classSymbol.GetFullName(),
+                Accessibility: classSymbol.DeclaredAccessibility,
+                IsAbstract: classSymbol.IsAbstract,
+                Usings: string.Empty,
+                ConstraintClauses: string.Empty,
+                HelperObjectName: string.Empty,
+                ShouldEmitSource: false,
+                Members: EquatableArray<MVVMGeneratedMemberModel>.Empty,
+                HelperMembers: EquatableArray<MVVMGeneratedMemberModel>.Empty,
+                InitializeMembers: EquatableArray<string>.Empty,
+                ChangingArgNames: EquatableArray<string>.Empty,
+                ChangedArgNames: EquatableArray<string>.Empty,
+                Diagnostics: new EquatableArray<DiagnosticInfo>(
+                    new[]
+                    {
+                        DiagnosticInfo.Create(
+                            MVVMDescriptors.NotPartialClass,
+                            nonPartialDeclaration.Identifier.GetLocation()
+                        ),
+                    }
+                )
+            );
         }
 
-        var classInfo = new ClassInfo(
-            productionContext,
-            compilation,
-            syntaxTree,
-            declaredClass,
-            classSymbol
+        var assemblyName = (
+            syntaxContext.SemanticModel.Compilation.AssemblyName ?? string.Empty
+        ).Replace(".", "_");
+        var classInfo = new ClassInfo(assemblyName, declaredClass, classSymbol);
+
+        NotifyPropertyChangeFromGenerator.Generate(classInfo);
+        RelayCommandGenerator.Generate(classInfo);
+        ObservablePropertyGenerator.Generate(classInfo);
+        ObservableAsPropertyGenerator.Generate(classInfo);
+        NotifyCanExecuteChangedForGenerator.Generate(classInfo);
+
+        return classInfo.ToModel();
+    }
+
+    private static ChangeArgsCacheModel? BuildChangeArgsCacheModel(
+        string assemblyName,
+        ImmutableArray<MVVMClassModel> classModels
+    )
+    {
+        var changingArgs = new HashSet<string>(StringComparer.Ordinal);
+        var changedArgs = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var model in classModels)
+        {
+            foreach (var name in model.ChangingArgNames)
+                changingArgs.Add(name);
+            foreach (var name in model.ChangedArgNames)
+                changedArgs.Add(name);
+        }
+
+        if (changingArgs.Count == 0 && changedArgs.Count == 0)
+            return null;
+
+        return new ChangeArgsCacheModel(
+            assemblyName,
+            new EquatableArray<string>(changingArgs.OrderBy(static x => x, StringComparer.Ordinal)),
+            new EquatableArray<string>(changedArgs.OrderBy(static x => x, StringComparer.Ordinal))
         );
-        return classInfo;
     }
 }

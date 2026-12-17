@@ -31,15 +31,14 @@ internal sealed class ObservablePropertyGenerator
     {
         if (propertySymbol.GetFirstAttribute(MVVMGenerator.ObservablePropertyAttribute) is null)
             return;
-        // 如果没有Set方法则异常
+        // 如果没有 Set 方法则报告诊断
         if (propertySymbol.SetMethod is null)
         {
-            var diagnostic = Diagnostic.Create(
+            _classInfo.ReportDiagnostic(
                 MVVMDescriptors.AttributePropertyNotHaveSetMethod,
                 propertySymbol.Locations[0],
                 nameof(MVVMGenerator.ObservablePropertyAttribute)
             );
-            _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
             return;
         }
         var typeName = propertySymbol.Type.GetFullName();
@@ -47,20 +46,21 @@ internal sealed class ObservablePropertyGenerator
         GeneratePartialMethod(propertySymbol);
         var contents = GenerateSetMethodContexts(propertySymbol);
 
-        var raiseMethod = new MethodGenerateInfo(
-            GeneratorHelper.VoidName,
-            $"SetProperty{propertySymbol.Name}",
-            contents
-        )
-        {
-            Accessibility = Accessibility.Public,
-            Params = new()
-            {
-                new(typeName, "backingField") { GenerateType = ParameterGenerateType.Ref },
-                new(typeName, "newValue"),
-            },
-        };
-        _classInfo.HelperMembers.Add(raiseMethod);
+        _classInfo.HelperMembers.Add(
+            MVVMGeneratedMemberModel.CreateMethod(
+                GeneratorHelper.VoidName,
+                $"SetProperty{propertySymbol.Name}",
+                new EquatableArray<string>(contents),
+                accessibility: Accessibility.Public,
+                parameters: new EquatableArray<MVVMParameterModel>(
+                    new[]
+                    {
+                        new MVVMParameterModel(typeName, "backingField", ParameterGenerateType.Ref),
+                        new MVVMParameterModel(typeName, "newValue"),
+                    }
+                )
+            )
+        );
     }
 
     public List<string> GenerateSetMethodContexts(IPropertySymbol property)
@@ -71,19 +71,19 @@ internal sealed class ObservablePropertyGenerator
         );
         contents.Add("    return;");
         contents.Add("var oldValue = backingField;");
-        contents.Add($"var cancel = false;");
+        contents.Add("var cancel = false;");
         contents.Add(
             $"{ClassInfo.SourceName}.On{property.Name}Changing(oldValue,newValue,ref cancel);"
         );
         contents.Add("if (cancel)");
         contents.Add("{");
         contents.Add(
-            $"    {ClassInfo.SourceName}.OnPropertyChanged({_classInfo.ChangeArgsCache.GetChangedArgs(property.Name)});"
+            $"    {ClassInfo.SourceName}.OnPropertyChanged({_classInfo.GetChangedArgs(property.Name)});"
         );
         contents.Add("    return;");
         contents.Add("}");
         contents.Add(
-            $"{ClassInfo.SourceName}.OnPropertyChanging({_classInfo.ChangeArgsCache.GetChangingArgs(property.Name)});"
+            $"{ClassInfo.SourceName}.OnPropertyChanging({_classInfo.GetChangingArgs(property.Name)});"
         );
         if (
             _classInfo.PropertyChangingMemberByName.TryGetValue(
@@ -103,7 +103,7 @@ internal sealed class ObservablePropertyGenerator
 
         contents.Add($"{ClassInfo.SourceName}.On{property.Name}Changed(oldValue,newValue);");
         contents.Add(
-            $"{ClassInfo.SourceName}.OnPropertyChanged({_classInfo.ChangeArgsCache.GetChangedArgs(property.Name)});"
+            $"{ClassInfo.SourceName}.OnPropertyChanged({_classInfo.GetChangedArgs(property.Name)});"
         );
         if (
             _classInfo.PropertyChangedMemberByName.TryGetValue(
@@ -124,23 +124,35 @@ internal sealed class ObservablePropertyGenerator
     {
         var typeName = property.Type.GetFullName();
         _classInfo.Members.Add(
-            new MethodGenerateInfo(GeneratorHelper.VoidName, $"On{property.Name}Changing", "")
-            {
-                Params =
-                [
-                    new(typeName, "oldValue"),
-                    new(typeName, "newValue"),
-                    new("bool", "cancel") { GenerateType = ParameterGenerateType.Ref },
-                ],
-                GenerateType = MethodGenerateType.Partial,
-            }
+            MVVMGeneratedMemberModel.CreateMethod(
+                GeneratorHelper.VoidName,
+                $"On{property.Name}Changing",
+                EquatableArray<string>.Empty,
+                generateType: MethodGenerateType.Partial,
+                parameters: new EquatableArray<MVVMParameterModel>(
+                    new[]
+                    {
+                        new MVVMParameterModel(typeName, "oldValue"),
+                        new MVVMParameterModel(typeName, "newValue"),
+                        new MVVMParameterModel("bool", "cancel", ParameterGenerateType.Ref),
+                    }
+                )
+            )
         );
         _classInfo.Members.Add(
-            new MethodGenerateInfo(GeneratorHelper.VoidName, $"On{property.Name}Changed", "")
-            {
-                Params = [new(typeName, "oldValue"), new(typeName, "newValue")],
-                GenerateType = MethodGenerateType.Partial,
-            }
+            MVVMGeneratedMemberModel.CreateMethod(
+                GeneratorHelper.VoidName,
+                $"On{property.Name}Changed",
+                EquatableArray<string>.Empty,
+                generateType: MethodGenerateType.Partial,
+                parameters: new EquatableArray<MVVMParameterModel>(
+                    new[]
+                    {
+                        new MVVMParameterModel(typeName, "oldValue"),
+                        new MVVMParameterModel(typeName, "newValue"),
+                    }
+                )
+            )
         );
     }
 }

@@ -44,11 +44,10 @@ internal sealed class RelayCommandGenerator
         // 参数太多, 提示异常
         if (methodSymbol.Parameters.Length > 1)
         {
-            var diagnostic = Diagnostic.Create(
+            _classInfo.ReportDiagnostic(
                 MVVMDescriptors.RelayCommandParametersGreaterThan1,
                 methodSymbol.Locations[0]
             );
-            _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
             return;
         }
         // 获取特性的参数
@@ -73,45 +72,42 @@ internal sealed class RelayCommandGenerator
     private void GeneratorCommand(RelayCommandInfo commandInfo)
     {
         var fieldName = $"_{commandInfo.MethodName.FirstLetterToLower()}Command";
-        var propretyName = $"{commandInfo.MethodName}Command";
+        var propertyName = $"{commandInfo.MethodName}Command";
         var (commandType, commandCTOR) = GeneratorCommandType(commandInfo);
 
-        var commandField = new FieldGenerateInfo(commandType, fieldName)
-        {
-            Default = "default!",
-            Accessibility = Accessibility.Public,
-        };
-        var commandProperty = new PropertyGenerateInfo(
-            commandType,
-            propretyName,
-            new(
-                $"=> {_classInfo.HelperPropertyName}.{fieldName} ?? ({_classInfo.HelperPropertyName}.{fieldName} = {commandCTOR}"
+        _classInfo.HelperMembers.Add(
+            MVVMGeneratedMemberModel.CreateField(
+                commandType,
+                fieldName,
+                defaultValue: "default!",
+                accessibility: Accessibility.Public
             )
-        )
-        {
-            Comment =
-                $"/// <inheritdoc cref=\"{commandInfo.MethodName}({(commandInfo.ArgumentType is null ? string.Empty : commandInfo.ArgumentType?.GetFullName().ReplaceBraces())})\"/>",
-            Accessibility = Accessibility.Public,
-        };
-        _classInfo.HelperMembers.Add(commandField);
-        _classInfo.Members.Add(commandProperty);
+        );
+        _classInfo.Members.Add(
+            MVVMGeneratedMemberModel.CreateProperty(
+                commandType,
+                propertyName,
+                $"=> {_classInfo.HelperPropertyName}.{fieldName} ?? ({_classInfo.HelperPropertyName}.{fieldName} = {commandCTOR}",
+                accessibility: Accessibility.Public,
+                comment: $"/// <inheritdoc cref=\"{commandInfo.MethodName}({(commandInfo.ArgumentType is null ? string.Empty : commandInfo.ArgumentType?.GetFullName().ReplaceBraces())})\"/>"
+            )
+        );
         if (commandInfo.AttributeInfo.TryGetParam<string>("CanExecute", out var canExecuteProperty))
         {
             if (
                 _classInfo.PropertyByName.TryGetValue(canExecuteProperty, out var property) is false
             )
             {
-                var diagnostic = Diagnostic.Create(
+                _classInfo.ReportDiagnostic(
                     MVVMDescriptors.RelayCommandCanExecutePropertyNotExist,
                     commandInfo.AttributeInfo.Data.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
                         commandInfo.AttributeInfo.Data.ApplicationSyntaxReference.Span
                     ),
-                    property.Name
+                    canExecuteProperty
                 );
-                _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
                 return;
             }
-            // 如果指定的CanExecute属性不是可观察属性, 则诊断
+            // 如果指定的 CanExecute 属性不是可观察属性, 则诊断
             if (
                 property
                     .GetAttributes()
@@ -123,14 +119,13 @@ internal sealed class RelayCommandGenerator
                 is false
             )
             {
-                var diagnostic = Diagnostic.Create(
+                _classInfo.ReportDiagnostic(
                     MVVMDescriptors.RelayCommandCanExecutePropertyNotObservable,
                     commandInfo.AttributeInfo.Data.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
                         commandInfo.AttributeInfo.Data.ApplicationSyntaxReference.Span
                     ),
                     property.Name
                 );
-                _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
                 return;
             }
             if (
@@ -143,7 +138,7 @@ internal sealed class RelayCommandGenerator
             {
                 datas = _classInfo.PropertyChangedMemberByName[canExecuteProperty] = new();
             }
-            // 为注册的属性添加CanExecute通知方法
+            // 为注册的属性添加 CanExecute 通知方法
             datas.Add($"{fieldName}.NotifyCanExecuteChanged();");
         }
     }

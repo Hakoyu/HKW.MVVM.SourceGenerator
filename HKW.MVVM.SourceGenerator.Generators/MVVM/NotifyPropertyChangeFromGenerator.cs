@@ -98,15 +98,14 @@ internal sealed class NotifyPropertyChangeFromGenerator
         var attributeLocation = attributeData.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
             attributeData.ApplicationSyntaxReference.Span
         );
-        // 如果有Set方法则诊断
+        // 如果有 Set 方法则诊断
         if (property.SetMethod is not null)
         {
-            var diagnostic = Diagnostic.Create(
+            _classInfo.ReportDiagnostic(
                 MVVMDescriptors.AttributePropertyHasSetMethod,
                 attributeLocation,
                 nameof(MVVMGenerator.NotifyPropertyChangeFromAttribute)
             );
-            _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
             return null;
         }
         // 获取特性的参数
@@ -124,23 +123,19 @@ internal sealed class NotifyPropertyChangeFromGenerator
         {
             if (_classInfo.PropertyByName.ContainsKey(name) is false)
             {
-                _classInfo.ProductionContext.ReportDiagnostic(
-                    Diagnostic.Create(
-                        MVVMDescriptors.NotifyPropertyChangeFromPropertyNotExist,
-                        attributeLocation,
-                        name
-                    )
+                _classInfo.ReportDiagnostic(
+                    MVVMDescriptors.NotifyPropertyChangeFromPropertyNotExist,
+                    attributeLocation,
+                    name
                 );
                 continue;
             }
             if (validPropertyNames.Add(name) is false)
             {
-                _classInfo.ProductionContext.ReportDiagnostic(
-                    Diagnostic.Create(
-                        MVVMDescriptors.NotifyPropertyChangeFromDuplicateProperty,
-                        attributeLocation,
-                        name
-                    )
+                _classInfo.ReportDiagnostic(
+                    MVVMDescriptors.NotifyPropertyChangeFromDuplicateProperty,
+                    attributeLocation,
+                    name
                 );
             }
         }
@@ -194,34 +189,29 @@ internal sealed class NotifyPropertyChangeFromGenerator
         {
             if (_classInfo.PropertyByName.TryGetValue(name, out var targetProperty) is false)
             {
-                _classInfo.ProductionContext.ReportDiagnostic(
-                    Diagnostic.Create(
-                        MVVMDescriptors.NotifyPropertyChangeFromPropertyNotExist,
-                        attributeLocation,
-                        name
-                    )
+                _classInfo.ReportDiagnostic(
+                    MVVMDescriptors.NotifyPropertyChangeFromPropertyNotExist,
+                    attributeLocation,
+                    name
                 );
                 continue;
             }
-            // 如果目标属性有Set方法则诊断
+            // 如果目标属性有 Set 方法则诊断
             if (targetProperty.SetMethod is not null)
             {
-                var diagnostic = Diagnostic.Create(
+                _classInfo.ReportDiagnostic(
                     MVVMDescriptors.NotifyPropertyChangeForTargetHasSetMethod,
                     attributeLocation,
                     name
                 );
-                _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
                 continue;
             }
             if (validPropertyNames.Add(name) is false)
             {
-                _classInfo.ProductionContext.ReportDiagnostic(
-                    Diagnostic.Create(
-                        MVVMDescriptors.NotifyPropertyChangeFromDuplicateProperty,
-                        attributeLocation,
-                        name
-                    )
+                _classInfo.ReportDiagnostic(
+                    MVVMDescriptors.NotifyPropertyChangeFromDuplicateProperty,
+                    attributeLocation,
+                    name
                 );
             }
         }
@@ -243,49 +233,58 @@ internal sealed class NotifyPropertyChangeFromGenerator
 
     private void GenerateFromInfo(NotifyPropertyChangeFromInfo info)
     {
-        var changingMethod = new MethodGenerateInfo(
-            GeneratorHelper.VoidName,
-            info.ChangingMethodName,
-            GenerateChangingMethodContexts(info)
-        );
-        var changedMethod = new MethodGenerateInfo(
-            GeneratorHelper.VoidName,
-            info.ChangedMethodName,
-            GenerateChangedMethodContexts(info)
-        );
+        var changingContents = GenerateChangingMethodContexts(info);
+        var changedContents = GenerateChangedMethodContexts(info);
         if (info.CacheMode != NotifyPropertyChangeFromCacheMode.Disable)
         {
             // 缓存字段
-            var field = new FieldGenerateInfo(
-                info.Property.Type,
-                $"_{info.Property.Name.FirstLetterToLower()}Cache"
-            )
-            {
-                Accessibility = Accessibility.Public,
-                Default = "default!",
-            };
-            var getMethod = new MethodGenerateInfo(
-                info.Property.Type,
-                $"Get{info.Property.Name}",
-                info.GetMethod
-            );
-            var ass = $"{field.Name} = {ClassInfo.SourceName}.{getMethod.Name}();";
+            var fieldName = $"_{info.Property.Name.FirstLetterToLower()}Cache";
+            var propertyTypeName = info.Property.Type.GetGlobalFullName(includeNullability: true);
+            var getMethodName = $"Get{info.Property.Name}";
+            var ass = $"{fieldName} = {ClassInfo.SourceName}.{getMethodName}();";
             // 如果启用则初始化
             if (info.CacheMode is NotifyPropertyChangeFromCacheMode.Enable)
                 _classInfo.InitializeMembers.Add(ass);
-            _classInfo.HelperMembers.Add(field);
-            _classInfo.Members.Add(getMethod);
-            changedMethod.Contents.Insert(0, ass);
+            _classInfo.HelperMembers.Add(
+                MVVMGeneratedMemberModel.CreateField(
+                    propertyTypeName,
+                    fieldName,
+                    defaultValue: "default!",
+                    accessibility: Accessibility.Public
+                )
+            );
+            _classInfo.Members.Add(
+                MVVMGeneratedMemberModel.CreateMethod(
+                    propertyTypeName,
+                    getMethodName,
+                    string.IsNullOrWhiteSpace(info.GetMethod)
+                        ? EquatableArray<string>.Empty
+                        : new EquatableArray<string>(new[] { info.GetMethod })
+                )
+            );
+            changedContents.Insert(0, ass);
         }
-        _classInfo.HelperMembers.Add(changingMethod);
-        _classInfo.HelperMembers.Add(changedMethod);
+        _classInfo.HelperMembers.Add(
+            MVVMGeneratedMemberModel.CreateMethod(
+                GeneratorHelper.VoidName,
+                info.ChangingMethodName,
+                new EquatableArray<string>(changingContents)
+            )
+        );
+        _classInfo.HelperMembers.Add(
+            MVVMGeneratedMemberModel.CreateMethod(
+                GeneratorHelper.VoidName,
+                info.ChangedMethodName,
+                new EquatableArray<string>(changedContents)
+            )
+        );
     }
 
     public List<string> GenerateChangingMethodContexts(NotifyPropertyChangeFromInfo info)
     {
         var contents = new List<string>();
         contents.Add(
-            $"{ClassInfo.SourceName}.OnPropertyChanging({_classInfo.ChangeArgsCache.GetChangingArgs(info.Property.Name)});"
+            $"{ClassInfo.SourceName}.OnPropertyChanging({_classInfo.GetChangingArgs(info.Property.Name)});"
         );
         if (
             _classInfo.PropertyChangingMemberByName.TryGetValue(
@@ -305,7 +304,7 @@ internal sealed class NotifyPropertyChangeFromGenerator
     {
         var contents = new List<string>();
         contents.Add(
-            $"{ClassInfo.SourceName}.OnPropertyChanged({_classInfo.ChangeArgsCache.GetChangedArgs(info.Property.Name)});"
+            $"{ClassInfo.SourceName}.OnPropertyChanged({_classInfo.GetChangedArgs(info.Property.Name)});"
         );
 
         if (

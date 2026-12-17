@@ -33,29 +33,27 @@ internal sealed class ObservableAsPropertyGenerator
             is not AttributeData att
         )
             return;
-        // 如果有Set方法则异常
+        // 如果有 Set 方法则报告诊断
         if (propertySymbol.SetMethod is not null)
         {
-            var diagnostic = Diagnostic.Create(
+            _classInfo.ReportDiagnostic(
                 MVVMDescriptors.AttributePropertyHasSetMethod,
                 propertySymbol.Locations[0],
                 nameof(MVVMGenerator.ObservableAsPropertyAttribute)
             );
-            _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
             return;
         }
         if (propertySymbol.TryGetGetMethodContent(out var getMethod) is false)
             return;
-        // 如果不是ToProperty方法则取消
+        // 如果不是 ToProperty 方法则取消
         if (getMethod.Contains(".ToProperty(") is false)
         {
-            var diagnostic = Diagnostic.Create(
+            _classInfo.ReportDiagnostic(
                 MVVMDescriptors.ObservableAsPropertyStructuralError,
                 att.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
                     att.ApplicationSyntaxReference.Span
                 )
             );
-            _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
             return;
         }
         if (getMethod.EndsWith(".Value;"))
@@ -68,13 +66,12 @@ internal sealed class ObservableAsPropertyGenerator
         }
         else
         {
-            var diagnostic = Diagnostic.Create(
+            _classInfo.ReportDiagnostic(
                 MVVMDescriptors.ObservableAsPropertyStructuralError,
                 att.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
                     att.ApplicationSyntaxReference.Span
                 )
             );
-            _classInfo.ProductionContext.ReportDiagnostic(diagnostic);
             return;
         }
         getMethod = getMethod.Replace("this", "_source");
@@ -83,15 +80,20 @@ internal sealed class ObservableAsPropertyGenerator
         var field = "_" + propertySymbol.Name.FirstLetterToLower() + "OAPH";
 
         _classInfo.HelperMembers.Add(
-            new FieldGenerateInfo(oaphType, field)
-            {
-                Default = "default!",
-                Accessibility = Accessibility.Public,
-            }
+            MVVMGeneratedMemberModel.CreateField(
+                oaphType,
+                field,
+                defaultValue: "default!",
+                accessibility: Accessibility.Public
+            )
         );
         _classInfo.InitializeMembers.Add($"{field} = {oaphInitializaMethodName}();");
         _classInfo.HelperMembers.Add(
-            new MethodGenerateInfo(oaphType, oaphInitializaMethodName, getMethod.SplitLine())
+            MVVMGeneratedMemberModel.CreateMethod(
+                oaphType,
+                oaphInitializaMethodName,
+                new EquatableArray<string>(getMethod.SplitLine())
+            )
         );
     }
 }

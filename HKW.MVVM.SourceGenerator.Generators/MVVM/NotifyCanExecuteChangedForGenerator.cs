@@ -18,14 +18,13 @@ internal sealed class NotifyCanExecuteChangedForGenerator
                     )
             )
             {
-                var diagnostic = Diagnostic.Create(
+                classInfo.ReportDiagnostic(
                     MVVMDescriptors.NotifyCanExecuteChangedForWarning,
                     att.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
                         att.ApplicationSyntaxReference.Span
                     ),
                     property.Name
                 );
-                classInfo.ProductionContext.ReportDiagnostic(diagnostic);
             }
 #pragma warning restore S3267
         }

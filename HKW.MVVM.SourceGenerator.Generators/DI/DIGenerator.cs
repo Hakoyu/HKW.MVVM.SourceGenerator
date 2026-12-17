@@ -1,8 +1,11 @@
+using System;
 using System.CodeDom.Compiler;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using HKW.SourceGeneratorUtils;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -11,7 +14,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace HKW.MVVM.SourceGenerator;
 
 [Generator]
-internal sealed class DIGenerator : IIncrementalGenerator
+public sealed class DIGenerator : IIncrementalGenerator
 {
     private static readonly GeneratorContext GeneratorContext =
         GeneratorContext.ForType<DIGenerator>();
@@ -29,48 +32,111 @@ internal sealed class DIGenerator : IIncrementalGenerator
         var configurations = context
             .SyntaxProvider.CreateSyntaxProvider(
                 static (node, _) => node is ClassDeclarationSyntax,
-                static (syntaxContext, _) => GetConfiguration(syntaxContext)
+                static (syntaxContext, ct) => GetConfiguration(syntaxContext, ct)
             )
             .Where(static configuration => configuration is not null)
             .Select(static (configuration, _) => configuration!)
+            .WithTrackingName("DIConfigurationModels")
             .Collect();
+
         var registrationScans = context
             .SyntaxProvider.CreateSyntaxProvider(
                 static (node, _) => node is InvocationExpressionSyntax,
-                static (syntaxContext, _) => GetRegistrations(syntaxContext)
+                static (syntaxContext, ct) => GetRegistrations(syntaxContext, ct)
             )
             .Where(static scan => scan.IsEmpty is false)
+            .WithTrackingName("DIRegistrationScans")
             .Collect();
 
-        context.RegisterSourceOutput(
-            context.CompilationProvider.Combine(configurations).Combine(registrationScans),
-            static (productionContext, input) =>
-                Generate(productionContext, input.Left.Left, input.Left.Right, input.Right)
+        var scanDiagnostics = registrationScans
+            .SelectMany(static (scans, _) => scans.SelectMany(static scan => scan.Diagnostics))
+            .WithTrackingName("DIRegistrationScanDiagnostics");
+
+        context.RegisterSourceOutput(scanDiagnostics, static (productionContext, diagnostic) =>
+            diagnostic.ReportTo(productionContext)
+        );
+
+        var outputs = configurations
+            .Combine(registrationScans)
+            .SelectMany(static (input, _) => BuildConfigurationOutputs(input.Left, input.Right))
+            .WithTrackingName("DIConfigurations");
+
+        context.RegisterSourceOutput(outputs, static (productionContext, output) =>
+            EmitConfiguration(productionContext, output)
         );
     }
 
-    private static ConfigurationInfo? GetConfiguration(GeneratorSyntaxContext context)
+    private static DIConfigurationModel? GetConfiguration(
+        GeneratorSyntaxContext context,
+        CancellationToken cancellationToken
+    )
     {
         var syntax = (ClassDeclarationSyntax)context.Node;
         if (
-            context.SemanticModel.GetDeclaredSymbol(syntax) is not INamedTypeSymbol symbol
+            context.SemanticModel.GetDeclaredSymbol(syntax, cancellationToken)
+                is not INamedTypeSymbol symbol
             || symbol.BaseType?.IsName(RegistrationsTypeName) is not true
         )
             return null;
 
-        return new ConfigurationInfo(symbol, syntax);
+        // 对分部配置类仅在首个声明处生成一次, 避免重复输出
+        var firstSyntaxRef = symbol.DeclaringSyntaxReferences.FirstOrDefault();
+        if (
+            firstSyntaxRef is not null
+            && ReferenceEquals(firstSyntaxRef.GetSyntax(cancellationToken), syntax) is false
+        )
+            return null;
+
+        var allPartial = symbol
+            .DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancellationToken))
+            .OfType<ClassDeclarationSyntax>()
+            .All(static d => d.Modifiers.Any(SyntaxKind.PartialKeyword));
+        var isValid = IsValidConfiguration(symbol, allPartial);
+        DiagnosticInfo? invalidDiagnostic = isValid
+            ? null
+            : DiagnosticInfo.Create(
+                DIDescriptors.InvalidConfigurationType,
+                syntax.Identifier.GetLocation(),
+                symbol.ToDisplayString()
+            );
+
+        var namespaceName = symbol.ContainingNamespace.IsGlobalNamespace
+            ? null
+            : symbol.ContainingNamespace.ToDisplayString();
+        var accessibility =
+            symbol.DeclaredAccessibility is Accessibility.Public ? "public" : "internal";
+
+        return new DIConfigurationModel(
+            SymbolKey: symbol.GetGlobalFullName(includeNullability: false),
+            HintName: symbol.GetSafeHintName(".DI.g.cs"),
+            Namespace: namespaceName,
+            Name: symbol.Name,
+            Accessibility: accessibility,
+            IsValid: isValid,
+            InvalidDiagnostic: invalidDiagnostic
+        );
     }
 
-    private static RegistrationScan GetRegistrations(GeneratorSyntaxContext context)
+    private static DIRegistrationScanModel GetRegistrations(
+        GeneratorSyntaxContext context,
+        CancellationToken cancellationToken
+    )
     {
         var invocation = (InvocationExpressionSyntax)context.Node;
         if (
-            context.SemanticModel.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method
-            || context.SemanticModel.GetEnclosingSymbol(invocation.SpanStart)
+            context.SemanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
+                is not IMethodSymbol method
+            || context.SemanticModel.GetEnclosingSymbol(invocation.SpanStart, cancellationToken)
                 is not IMethodSymbol enclosingMethod
             || IsConfigureMethod(enclosingMethod) is false
         )
-            return RegistrationScan.Empty;
+            return DIRegistrationScanModel.Empty;
+
+        var compilation = context.SemanticModel.Compilation;
+        var containingTypeKey = enclosingMethod.ContainingType.GetGlobalFullName(
+            includeNullability: false
+        );
+        var invocationLocation = invocation.GetLocation();
 
         if (
             method.ContainingType.IsName(RegistrationsTypeName)
@@ -78,51 +144,58 @@ internal sealed class DIGenerator : IIncrementalGenerator
             && method.TypeArguments.Length is >= 1 and <= 2
         )
         {
-            return new RegistrationScan(
-                [
-                    new Registration(
-                        enclosingMethod.ContainingType,
-                        method.TypeArguments[0],
-                        method.TypeArguments.Length == 1
-                            ? method.TypeArguments[0]
-                            : method.TypeArguments[1],
-                        method.Name,
-                        method.TypeArguments.Length == 2,
-                        invocation.GetLocation()
-                    ),
-                ],
-                []
+            var serviceType = method.TypeArguments[0];
+            var implementationType =
+                method.TypeArguments.Length == 1
+                    ? method.TypeArguments[0]
+                    : method.TypeArguments[1];
+            var registration = CreateRegistrationModel(
+                compilation,
+                containingTypeKey,
+                serviceType,
+                implementationType,
+                method.Name,
+                method.TypeArguments.Length == 2,
+                invocationLocation
+            );
+            return new DIRegistrationScanModel(
+                new EquatableArray<DIRegistrationModel>(new[] { registration }),
+                EquatableArray<DiagnosticInfo>.Empty
             );
         }
 
         var attributeInfo = method.GetFirstAttribute(DICustomRegistrarAttributeName).GetInfo();
         if (attributeInfo is null)
-            return RegistrationScan.Empty;
+            return DIRegistrationScanModel.Empty;
 
         var attributeLocation = attributeInfo
-            .Data.ApplicationSyntaxReference?.GetSyntax()
+            .Data.ApplicationSyntaxReference?.GetSyntax(cancellationToken)
             .GetLocation()
-            ?? invocation.GetLocation();
-        var genericNameValues = attributeInfo.GetParams<string>("GenericNames").ToArray();
+            ?? invocationLocation;
+        var genericNameValues = attributeInfo.GetParams<string>("GenericNames")
+            ?? Array.Empty<string>();
         var registrationValues = attributeInfo.GetParams<DIServiceRegistration>("Registrations");
         if (registrationValues is not null && registrationValues.Length != genericNameValues.Length)
         {
-            return new RegistrationScan(
-                [],
-                [
-                    Diagnostic.Create(
-                        DIDescriptors.CustomServiceRegistrarRegistrationCountMismatch,
-                        attributeLocation,
-                        method.Name,
-                        genericNameValues.Length,
-                        registrationValues.Length
-                    ),
-                ]
+            return new DIRegistrationScanModel(
+                EquatableArray<DIRegistrationModel>.Empty,
+                new EquatableArray<DiagnosticInfo>(
+                    new[]
+                    {
+                        DiagnosticInfo.Create(
+                            DIDescriptors.CustomServiceRegistrarRegistrationCountMismatch,
+                            attributeLocation,
+                            method.Name,
+                            genericNameValues.Length.ToString(),
+                            registrationValues.Length.ToString()
+                        ),
+                    }
+                )
             );
         }
 
-        var registrations = ImmutableArray.CreateBuilder<Registration>();
-        var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
+        var registrations = new List<DIRegistrationModel>();
+        var diagnostics = new List<DiagnosticInfo>();
         for (var index = 0; index < genericNameValues.Length; index++)
         {
             var genericName = genericNameValues[index];
@@ -132,7 +205,7 @@ internal sealed class DIGenerator : IIncrementalGenerator
             if (genericParam is null)
             {
                 diagnostics.Add(
-                    Diagnostic.Create(
+                    DiagnosticInfo.Create(
                         DIDescriptors.InvalidCustomServiceRegistrarGenericName,
                         attributeLocation,
                         genericName,
@@ -151,144 +224,210 @@ internal sealed class DIGenerator : IIncrementalGenerator
             }
             var serviceType = method.TypeArguments[method.TypeParameters.IndexOf(genericParam)];
             registrations.Add(
-                new Registration(
-                    enclosingMethod.ContainingType,
+                CreateRegistrationModel(
+                    compilation,
+                    containingTypeKey,
                     serviceType,
                     serviceType,
                     methodName,
-                    false,
-                    invocation.GetLocation()
+                    isServiceMapping: false,
+                    invocationLocation
                 )
             );
         }
-        return new RegistrationScan(registrations.ToImmutable(), diagnostics.ToImmutable());
+
+        return new DIRegistrationScanModel(
+            new EquatableArray<DIRegistrationModel>(registrations),
+            new EquatableArray<DiagnosticInfo>(diagnostics)
+        );
     }
 
-    private static bool IsConfigureMethod(IMethodSymbol method) =>
-        method.Name == "Configure"
-        && method.IsOverride
-        && method.OverriddenMethod?.ContainingType.IsName(RegistrationsTypeName) is true;
-
-    private static void Generate(
-        SourceProductionContext context,
+    private static DIRegistrationModel CreateRegistrationModel(
         Compilation compilation,
-        ImmutableArray<ConfigurationInfo> configurations,
-        ImmutableArray<RegistrationScan> registrationScans
+        string containingTypeKey,
+        ITypeSymbol serviceType,
+        ITypeSymbol implementationType,
+        string methodName,
+        bool isServiceMapping,
+        Location location
     )
     {
-        foreach (var diagnostic in registrationScans.SelectMany(scan => scan.Diagnostics))
-            context.ReportDiagnostic(diagnostic);
+        var lifetime = GetLifetime(methodName);
+        var locationAnchor = DiagnosticInfo.CreateLocationAnchor(
+            DIDescriptors.DuplicateRegistration,
+            location,
+            DIDescriptors.DuplicateRegistration.Id,
+            DIDescriptors.CircularDependency.Id,
+            DIDescriptors.CaptiveScopedDependency.Id
+        );
+        var isConstructible = IsRegistrationConstructible(compilation, implementationType);
+        var dependencies = Array.Empty<DIDependencyModel>();
+        if (isConstructible)
+        {
+            var namedImplementation = (INamedTypeSymbol)implementationType;
+            var constructor = SelectConstructor(namedImplementation)!;
+            dependencies = GetRegistrationDependencies(
+                compilation,
+                namedImplementation,
+                constructor
+            );
+        }
 
-        var registrations = registrationScans
+        var factorySuccess = TryCreateFactory(
+            compilation,
+            serviceType,
+            implementationType,
+            location,
+            out var factoryExpression,
+            out var methodInvocations,
+            out var factoryDiagnostic
+        );
+
+        return new DIRegistrationModel(
+            ContainingTypeKey: containingTypeKey,
+            ServiceTypeKey: serviceType.GetGlobalFullName(includeNullability: false),
+            ServiceTypeName: serviceType.GetName(),
+            ServiceTypeFullName: serviceType.GetFullName(),
+            ServiceTypeGlobalFullName: serviceType.GetGlobalFullName(),
+            ImplementationTypeKey: implementationType.GetGlobalFullName(includeNullability: false),
+            ImplementationTypeName: implementationType.GetName(),
+            ImplementationTypeGlobalFullName: implementationType.GetGlobalFullName(),
+            MethodName: methodName,
+            IsServiceMapping: isServiceMapping,
+            Lifetime: lifetime,
+            SourceFilePath: location.SourceTree?.FilePath ?? string.Empty,
+            SourceSpanStart: location.SourceSpan.Start,
+            LocationAnchor: locationAnchor,
+            IsConstructible: isConstructible,
+            FactoryExpression: factorySuccess ? factoryExpression : null,
+            MethodInvocations: factorySuccess
+                ? new EquatableArray<string>(methodInvocations)
+                : EquatableArray<string>.Empty,
+            Dependencies: new EquatableArray<DIDependencyModel>(dependencies),
+            FactoryDiagnostic: factoryDiagnostic
+        );
+    }
+
+    private static ImmutableArray<DIConfigurationOutputModel> BuildConfigurationOutputs(
+        ImmutableArray<DIConfigurationModel> configurations,
+        ImmutableArray<DIRegistrationScanModel> registrationScans
+    )
+    {
+        if (configurations.IsEmpty)
+            return ImmutableArray<DIConfigurationOutputModel>.Empty;
+
+        var allRegistrations = registrationScans
             .SelectMany(static scan => scan.Registrations)
-            .ToImmutableArray();
-        var generatedConfigurations = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            .ToArray();
+        var generatedConfigurations = new HashSet<string>(StringComparer.Ordinal);
+        var results = ImmutableArray.CreateBuilder<DIConfigurationOutputModel>();
+
         foreach (var configuration in configurations)
         {
-            if (generatedConfigurations.Add(configuration.Symbol) is false)
+            if (generatedConfigurations.Add(configuration.SymbolKey) is false)
                 continue;
-            if (IsValidConfiguration(configuration) is false)
+
+            var diagnostics = new List<DiagnosticInfo>();
+            if (configuration.IsValid is false)
             {
-                var diagnostic = Diagnostic.Create(
-                    DIDescriptors.InvalidConfigurationType,
-                    configuration.Syntax.Identifier.GetLocation(),
-                    configuration.Symbol.ToDisplayString()
+                if (configuration.InvalidDiagnostic is not null)
+                    diagnostics.Add(configuration.InvalidDiagnostic.Value);
+                results.Add(
+                    new DIConfigurationOutputModel(
+                        configuration,
+                        EquatableArray<DIRegistrationModel>.Empty,
+                        new EquatableArray<DiagnosticInfo>(diagnostics)
+                    )
                 );
-                context.ReportDiagnostic(diagnostic);
                 continue;
             }
 
-            var configurationRegistrations = registrations
+            var configurationRegistrations = allRegistrations
                 .Where(registration =>
-                    SymbolEqualityComparer.Default.Equals(
-                        registration.ContainingType,
-                        configuration.Symbol
+                    string.Equals(
+                        registration.ContainingTypeKey,
+                        configuration.SymbolKey,
+                        StringComparison.Ordinal
                     )
                 )
-                .OrderBy(registration => registration.Location.SourceTree?.FilePath)
-                .ThenBy(registration => registration.Location.SourceSpan.Start)
-                .ToImmutableArray();
+                .OrderBy(static registration => registration.SourceFilePath, StringComparer.Ordinal)
+                .ThenBy(static registration => registration.SourceSpanStart)
+                .ToArray();
+
             var uniqueRegistrations = FilterDuplicateRegistrations(
-                context,
-                configurationRegistrations
+                configurationRegistrations,
+                diagnostics
             );
-            AnalyzeDependencyGraph(context, compilation, uniqueRegistrations);
-            AddConfigurationSource(context, compilation, configuration, uniqueRegistrations);
+            AnalyzeDependencyGraph(uniqueRegistrations, diagnostics);
+            foreach (var registration in uniqueRegistrations)
+            {
+                if (registration.FactoryDiagnostic is not null)
+                    diagnostics.Add(registration.FactoryDiagnostic.Value);
+            }
+
+            results.Add(
+                new DIConfigurationOutputModel(
+                    configuration,
+                    new EquatableArray<DIRegistrationModel>(uniqueRegistrations),
+                    new EquatableArray<DiagnosticInfo>(diagnostics)
+                )
+            );
         }
+
+        return results.ToImmutable();
     }
 
-    private static ImmutableArray<Registration> FilterDuplicateRegistrations(
-        SourceProductionContext context,
-        ImmutableArray<Registration> registrations
+    private static List<DIRegistrationModel> FilterDuplicateRegistrations(
+        DIRegistrationModel[] registrations,
+        List<DiagnosticInfo> diagnostics
     )
     {
-        var uniqueRegistrations = ImmutableArray.CreateBuilder<Registration>();
+        var uniqueRegistrations = new List<DIRegistrationModel>();
         foreach (var registration in registrations)
         {
             if (uniqueRegistrations.Any(existing => IsSameRegistration(existing, registration)))
             {
-                var diagnostic = Diagnostic.Create(
-                    DIDescriptors.DuplicateRegistration,
-                    registration.Location,
-                    registration.ServiceType.GetName(),
-                    registration.ImplementationType.GetName(),
-                    registration.MethodName
+                diagnostics.Add(
+                    registration.CreateDiagnosticAtLocation(
+                        DIDescriptors.DuplicateRegistration,
+                        registration.ServiceTypeName,
+                        registration.ImplementationTypeName,
+                        registration.MethodName
+                    )
                 );
-                context.ReportDiagnostic(diagnostic);
                 continue;
             }
             uniqueRegistrations.Add(registration);
         }
-        return uniqueRegistrations.ToImmutable();
+        return uniqueRegistrations;
     }
 
     private static void AnalyzeDependencyGraph(
-        SourceProductionContext context,
-        Compilation compilation,
-        ImmutableArray<Registration> registrations
+        List<DIRegistrationModel> registrations,
+        List<DiagnosticInfo> diagnostics
     )
     {
-        var validRegistrations = ImmutableArray.CreateBuilder<Registration>();
-        foreach (
-            var registration in registrations.Where(registration =>
-                IsRegistrationConstructible(compilation, registration)
-            )
-        )
-        {
-            validRegistrations.Add(registration);
-        }
-
-        var nodes = new List<RegistrationNode>();
-        foreach (var registration in validRegistrations.ToImmutable())
-        {
-            var implementationType = (INamedTypeSymbol)registration.ImplementationType;
-            var constructor = SelectConstructor(implementationType)!;
-            var dependencies = GetRegistrationDependencies(
-                compilation,
-                implementationType,
-                constructor
-            );
-            nodes.Add(new RegistrationNode(registration, dependencies));
-        }
-
+        var nodes = registrations.Where(static r => r.IsConstructible).ToList();
         var reported = new HashSet<string>(StringComparer.Ordinal);
         foreach (var node in nodes)
+        {
             AnalyzeDependencyNode(
-                context,
+                diagnostics,
                 nodes,
                 node,
-                new List<RegistrationNode>(),
+                new List<DIRegistrationModel>(),
                 null,
                 reported
             );
+        }
     }
 
     private static void AnalyzeDependencyNode(
-        SourceProductionContext context,
-        List<RegistrationNode> nodes,
-        RegistrationNode node,
-        List<RegistrationNode> path,
-        RegistrationNode? singleton,
+        List<DiagnosticInfo> diagnostics,
+        List<DIRegistrationModel> nodes,
+        DIRegistrationModel node,
+        List<DIRegistrationModel> path,
+        DIRegistrationModel? singleton,
         HashSet<string> reported
     )
     {
@@ -299,44 +438,39 @@ internal sealed class DIGenerator : IIncrementalGenerator
             var chain = string.Join(
                 " -> ",
                 cycleNodes
-                    .Select(item => item.Registration.ServiceType.GetName())
-                    .Concat(new[] { node.Registration.ServiceType.GetName() })
+                    .Select(static item => item.ServiceTypeName)
+                    .Concat(new[] { node.ServiceTypeName })
             );
             var cycleKey = string.Join(
                 "|",
                 cycleNodes
-                    .Select(item => item.Registration.ServiceType.GetFullName())
-                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .Select(static item => item.ServiceTypeFullName)
+                    .OrderBy(static name => name, StringComparer.Ordinal)
             );
             if (reported.Add($"cycle:{cycleKey}"))
             {
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        DIDescriptors.CircularDependency,
-                        node.Registration.Location,
-                        chain
-                    )
+                diagnostics.Add(
+                    node.CreateDiagnosticAtLocation(DIDescriptors.CircularDependency, chain)
                 );
             }
             return;
         }
 
-        if (singleton is not null && GetLifetime(node.Registration) == GraphLifetime.Scoped)
+        if (singleton is not null && node.Lifetime == DIGraphLifetime.Scoped)
         {
             var chain = string.Join(
                 " -> ",
-                path.Select(item => item.Registration.ServiceType.GetName())
-                    .Concat(new[] { node.Registration.ServiceType.GetName() })
+                path.Select(static item => item.ServiceTypeName)
+                    .Concat(new[] { node.ServiceTypeName })
             );
-            var key = $"scope:{singleton.Registration.ServiceType}:{node.Registration.ServiceType}";
+            var key = $"scope:{singleton.ServiceTypeFullName}:{node.ServiceTypeFullName}";
             if (reported.Add(key))
             {
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
+                diagnostics.Add(
+                    singleton.CreateDiagnosticAtLocation(
                         DIDescriptors.CaptiveScopedDependency,
-                        singleton.Registration.Location,
-                        singleton.Registration.ServiceType.GetName(),
-                        node.Registration.ServiceType.GetName(),
+                        singleton.ServiceTypeName,
+                        node.ServiceTypeName,
                         chain
                     )
                 );
@@ -344,17 +478,18 @@ internal sealed class DIGenerator : IIncrementalGenerator
             return;
         }
 
-        singleton ??= GetLifetime(node.Registration) == GraphLifetime.Singleton ? node : null;
+        singleton ??= node.Lifetime == DIGraphLifetime.Singleton ? node : null;
         path.Add(node);
         foreach (var dependency in node.Dependencies)
         {
-            if (IsBuiltInDependency(dependency.Type))
+            if (dependency.IsBuiltIn)
                 continue;
             var candidates = nodes
                 .Where(candidate =>
-                    SymbolEqualityComparer.Default.Equals(
-                        candidate.Registration.ServiceType,
-                        dependency.Type
+                    string.Equals(
+                        candidate.ServiceTypeKey,
+                        dependency.TypeKey,
+                        StringComparison.Ordinal
                     )
                 )
                 .ToArray();
@@ -364,12 +499,12 @@ internal sealed class DIGenerator : IIncrementalGenerator
             if (dependency.IsEnumerable)
             {
                 foreach (var candidate in candidates)
-                    AnalyzeDependencyNode(context, nodes, candidate, path, singleton, reported);
+                    AnalyzeDependencyNode(diagnostics, nodes, candidate, path, singleton, reported);
             }
             else
             {
                 AnalyzeDependencyNode(
-                    context,
+                    diagnostics,
                     nodes,
                     candidates[candidates.Length - 1],
                     path,
@@ -381,121 +516,38 @@ internal sealed class DIGenerator : IIncrementalGenerator
         path.RemoveAt(path.Count - 1);
     }
 
-    private static GraphLifetime GetLifetime(Registration registration) =>
-        registration.MethodName switch
-        {
-            "RegisterScoped" => GraphLifetime.Scoped,
-            "RegisterSingleton" or "RegisterLazySingleton" => GraphLifetime.Singleton,
-            _ => GraphLifetime.Transient,
-        };
-
-    private static bool IsBuiltInDependency(ITypeSymbol type)
-    {
-        var name = type.GetFullName();
-        return name == "System.IServiceProvider"
-            || name == "Microsoft.Extensions.DependencyInjection.IServiceScopeFactory"
-            || name == "Microsoft.Extensions.DependencyInjection.IServiceProviderIsService";
-    }
-
-    private static bool IsSameRegistration(Registration left, Registration right) =>
-        left.MethodName == right.MethodName
-        && left.IsServiceMapping == right.IsServiceMapping
-        && SymbolEqualityComparer.Default.Equals(left.ServiceType, right.ServiceType)
-        && SymbolEqualityComparer.Default.Equals(left.ImplementationType, right.ImplementationType);
-
-    private static bool IsValidConfiguration(ConfigurationInfo configuration) =>
-        configuration.Symbol.IsStatic is false
-        && configuration.Symbol.IsAbstract is false
-        && configuration.Symbol.Arity == 0
-        && configuration.Symbol.ContainingType is null
-        && configuration.Symbol.BaseType?.GetFullName() == RegistrationsTypeName
-        && configuration.Symbol.InstanceConstructors.Any(constructor =>
-            constructor.Parameters.Length == 0
-            && constructor.DeclaredAccessibility >= Accessibility.Internal
-        )
-        && configuration.Syntax.Modifiers.Any(SyntaxKind.PartialKeyword);
-
-    private static void AppendRegistration(
+    private static void EmitConfiguration(
         SourceProductionContext context,
-        Compilation compilation,
-        IndentedTextWriter writer,
-        Registration registration,
-        bool reportDiagnostics = true
+        DIConfigurationOutputModel output
     )
     {
-        if (
-            TryCreateFactory(
-                context,
-                compilation,
-                registration,
-                reportDiagnostics,
-                out var factoryExpression,
-                out var methodInvocations
-            )
-            is false
-        )
+        foreach (var diagnostic in output.Diagnostics)
+            diagnostic.ReportTo(context);
+
+        if (output.Configuration.IsValid is false)
             return;
 
-        writer.Write(registration.MethodName);
-        writer.Write('<');
-        writer.Write(registration.ServiceType.GetGlobalFullName());
-        if (registration.IsServiceMapping)
-        {
-            writer.Write(", ");
-            writer.Write(registration.ImplementationType.GetGlobalFullName());
-        }
-        writer.WriteLine(">(services, serviceProvider =>");
-        writer.WriteLine("{");
-        writer.Indent++;
-        if (methodInvocations.Length == 0)
-        {
-            writer.Write("return ");
-            writer.Write(factoryExpression);
-            writer.WriteLine(";");
-        }
-        else
-        {
-            writer.Write("var instance = ");
-            writer.Write(factoryExpression);
-            writer.WriteLine(";");
-            foreach (var invocation in methodInvocations)
-            {
-                writer.Write(invocation);
-                writer.WriteLine(";");
-            }
-            writer.WriteLine("return instance;");
-        }
-        writer.Indent--;
-        writer.WriteLine("});");
+        AddConfigurationSource(context, output.Configuration, output.Registrations);
     }
 
     private static void AddConfigurationSource(
         SourceProductionContext context,
-        Compilation compilation,
-        ConfigurationInfo configuration,
-        IEnumerable<Registration> registrations
+        DIConfigurationModel configuration,
+        EquatableArray<DIRegistrationModel> registrations
     )
     {
-        var registrationArray = registrations.ToArray();
-        var stringStream = new StringWriter();
-        var writer = new IndentedTextWriter(stringStream);
-        var namespaceName = configuration.Symbol.ContainingNamespace.IsGlobalNamespace
-            ? null
-            : configuration.Symbol.ContainingNamespace.ToDisplayString();
-        var accessibility =
-            configuration.Symbol.DeclaredAccessibility is Accessibility.Public
-                ? "public"
-                : "internal";
+        using var stringStream = new StringWriter();
+        using var writer = new IndentedTextWriter(stringStream);
 
         writer.WriteLine("// <auto-generated/>");
         writer.WriteLine("#nullable enable");
-        if (namespaceName is not null)
+        if (configuration.Namespace is not null)
         {
-            writer.WriteLine($"namespace {namespaceName}");
+            writer.WriteLine($"namespace {configuration.Namespace}");
             writer.WriteLine("{");
             writer.Indent++;
         }
-        writer.WriteLine($"{accessibility} partial class {configuration.Symbol.Name}");
+        writer.WriteLine($"{configuration.Accessibility} partial class {configuration.Name}");
         writer.WriteLine("{");
         writer.Indent++;
         writer.WriteLine("/// <inheritdoc/>");
@@ -515,31 +567,68 @@ internal sealed class DIGenerator : IIncrementalGenerator
         writer.WriteLine("throw new global::System.ArgumentNullException(nameof(services));");
         writer.Indent--;
         writer.WriteLine("Configure(services);");
-        foreach (var registration in registrationArray)
-            AppendRegistration(context, compilation, writer, registration);
+        foreach (var registration in registrations)
+            AppendRegistration(writer, registration);
         writer.WriteLine("return services;");
         writer.Indent--;
         writer.WriteLine("}");
         writer.WriteLine();
-        AppendGeneratedServiceProvider(compilation, writer, registrationArray);
+        AppendGeneratedServiceProvider(writer, registrations);
         writer.Indent--;
         writer.WriteLine("}");
-        if (namespaceName is not null)
+        if (configuration.Namespace is not null)
         {
             writer.Indent--;
             writer.WriteLine("}");
         }
 
-        context.AddSource(
-            $"{SanitizeHintName(configuration.Symbol.ToDisplayString())}.DI.g.cs",
-            stringStream.ToString()
-        );
+        context.AddSource(configuration.HintName, stringStream.ToString());
+    }
+
+    private static void AppendRegistration(
+        IndentedTextWriter writer,
+        DIRegistrationModel registration
+    )
+    {
+        if (registration.FactoryExpression is null)
+            return;
+
+        writer.Write(registration.MethodName);
+        writer.Write('<');
+        writer.Write(registration.ServiceTypeGlobalFullName);
+        if (registration.IsServiceMapping)
+        {
+            writer.Write(", ");
+            writer.Write(registration.ImplementationTypeGlobalFullName);
+        }
+        writer.WriteLine(">(services, serviceProvider =>");
+        writer.WriteLine("{");
+        writer.Indent++;
+        if (registration.MethodInvocations.IsEmpty)
+        {
+            writer.Write("return ");
+            writer.Write(registration.FactoryExpression);
+            writer.WriteLine(";");
+        }
+        else
+        {
+            writer.Write("var instance = ");
+            writer.Write(registration.FactoryExpression);
+            writer.WriteLine(";");
+            foreach (var invocation in registration.MethodInvocations)
+            {
+                writer.Write(invocation);
+                writer.WriteLine(";");
+            }
+            writer.WriteLine("return instance;");
+        }
+        writer.Indent--;
+        writer.WriteLine("});");
     }
 
     private static void AppendGeneratedServiceProvider(
-        Compilation compilation,
         IndentedTextWriter writer,
-        IReadOnlyList<Registration> registrations
+        EquatableArray<DIRegistrationModel> registrations
     )
     {
         writer.WriteLine("/// <inheritdoc/>");
@@ -574,7 +663,7 @@ internal sealed class DIGenerator : IIncrementalGenerator
         writer.WriteLine("{");
         writer.Indent++;
         foreach (var registration in registrations)
-            AppendRegistrationMetadata(compilation, writer, registration);
+            AppendRegistrationMetadata(writer, registration);
         writer.Indent--;
         writer.WriteLine("};");
         writer.WriteLine(
@@ -585,40 +674,32 @@ internal sealed class DIGenerator : IIncrementalGenerator
     }
 
     private static void AppendRegistrationMetadata(
-        Compilation compilation,
         IndentedTextWriter writer,
-        Registration registration
+        DIRegistrationModel registration
     )
     {
-        if (registration.ImplementationType is not INamedTypeSymbol implementationType)
+        if (registration.IsConstructible is false)
             return;
-        if (IsRegistrationConstructible(compilation, registration) is false)
-            return;
-        var constructor = SelectConstructor(implementationType)!;
-        var dependencies = GetRegistrationDependencies(
-            compilation,
-            implementationType,
-            constructor
-        );
-        var lifetime = registration.MethodName switch
+
+        var lifetime = registration.Lifetime switch
         {
-            "RegisterScoped" => "Scoped",
-            "RegisterSingleton" or "RegisterLazySingleton" => "Singleton",
+            DIGraphLifetime.Scoped => "Scoped",
+            DIGraphLifetime.Singleton => "Singleton",
             _ => "Transient",
         };
         writer.WriteLine("new global::HKW.MVVM.SourceGenerator.DIServiceRegistrationMetadata(");
         writer.Indent++;
-        writer.WriteLine($"typeof({registration.ServiceType.GetGlobalFullName()}),");
+        writer.WriteLine($"typeof({registration.ServiceTypeGlobalFullName}),");
         writer.WriteLine(
             $"global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.{lifetime},"
         );
         writer.WriteLine("new global::HKW.MVVM.SourceGenerator.DIServiceDependencyMetadata[]");
         writer.WriteLine("{");
         writer.Indent++;
-        foreach (var dependency in dependencies)
+        foreach (var dependency in registration.Dependencies)
         {
             writer.WriteLine(
-                $"new global::HKW.MVVM.SourceGenerator.DIServiceDependencyMetadata(typeof({dependency.Type.GetGlobalFullName()}), {dependency.IsEnumerable.ToString().ToLowerInvariant()}),"
+                $"new global::HKW.MVVM.SourceGenerator.DIServiceDependencyMetadata(typeof({dependency.TypeGlobalFullName}), {dependency.IsEnumerable.ToString().ToLowerInvariant()}),"
             );
         }
         writer.Indent--;
@@ -627,6 +708,49 @@ internal sealed class DIGenerator : IIncrementalGenerator
         writer.Indent--;
         writer.WriteLine("),");
     }
+
+    private static bool IsConfigureMethod(IMethodSymbol method) =>
+        method.Name == "Configure"
+        && method.IsOverride
+        && method.OverriddenMethod?.ContainingType.IsName(RegistrationsTypeName) is true;
+
+    private static DIGraphLifetime GetLifetime(string methodName) =>
+        methodName switch
+        {
+            "RegisterScoped" => DIGraphLifetime.Scoped,
+            "RegisterSingleton" or "RegisterLazySingleton" => DIGraphLifetime.Singleton,
+            _ => DIGraphLifetime.Transient,
+        };
+
+    private static bool IsBuiltInDependency(ITypeSymbol type)
+    {
+        var name = type.GetFullName();
+        return name == "System.IServiceProvider"
+            || name == "Microsoft.Extensions.DependencyInjection.IServiceScopeFactory"
+            || name == "Microsoft.Extensions.DependencyInjection.IServiceProviderIsService";
+    }
+
+    private static bool IsSameRegistration(DIRegistrationModel left, DIRegistrationModel right) =>
+        string.Equals(left.MethodName, right.MethodName, StringComparison.Ordinal)
+        && left.IsServiceMapping == right.IsServiceMapping
+        && string.Equals(left.ServiceTypeKey, right.ServiceTypeKey, StringComparison.Ordinal)
+        && string.Equals(
+            left.ImplementationTypeKey,
+            right.ImplementationTypeKey,
+            StringComparison.Ordinal
+        );
+
+    private static bool IsValidConfiguration(INamedTypeSymbol symbol, bool isPartial) =>
+        symbol.IsStatic is false
+        && symbol.IsAbstract is false
+        && symbol.Arity == 0
+        && symbol.ContainingType is null
+        && symbol.BaseType?.GetFullName() == RegistrationsTypeName
+        && symbol.InstanceConstructors.Any(constructor =>
+            constructor.Parameters.Length == 0
+            && constructor.DeclaredAccessibility >= Accessibility.Internal
+        )
+        && isPartial;
 
     private static IMethodSymbol? SelectConstructor(INamedTypeSymbol implementationType)
     {
@@ -639,7 +763,7 @@ internal sealed class DIGenerator : IIncrementalGenerator
         return markedConstructors.Length == 1 ? markedConstructors[0] : null;
     }
 
-    private static DependencyInfo GetDependencyInfo(ITypeSymbol type)
+    private static DIDependencyModel GetDependencyModel(ITypeSymbol type)
     {
         if (
             type is INamedTypeSymbol namedType
@@ -649,56 +773,73 @@ internal sealed class DIGenerator : IIncrementalGenerator
         {
             var definition = namedType.OriginalDefinition.ToDisplayString();
             if (definition == "System.Lazy<T>")
-                return new DependencyInfo(namedType.TypeArguments[0], false);
+            {
+                var target = namedType.TypeArguments[0];
+                return new DIDependencyModel(
+                    target.GetGlobalFullName(includeNullability: false),
+                    target.GetGlobalFullName(),
+                    IsEnumerable: false,
+                    IsBuiltIn: IsBuiltInDependency(target)
+                );
+            }
             if (definition == "System.Collections.Generic.IEnumerable<T>")
-                return new DependencyInfo(namedType.TypeArguments[0], true);
+            {
+                var target = namedType.TypeArguments[0];
+                return new DIDependencyModel(
+                    target.GetGlobalFullName(includeNullability: false),
+                    target.GetGlobalFullName(),
+                    IsEnumerable: true,
+                    IsBuiltIn: IsBuiltInDependency(target)
+                );
+            }
         }
-        return new DependencyInfo(type, false);
+        return new DIDependencyModel(
+            type.GetGlobalFullName(includeNullability: false),
+            type.GetGlobalFullName(),
+            IsEnumerable: false,
+            IsBuiltIn: IsBuiltInDependency(type)
+        );
     }
 
     private static bool TryCreateFactory(
-        SourceProductionContext context,
         Compilation compilation,
-        Registration registration,
-        bool reportDiagnostics,
+        ITypeSymbol serviceType,
+        ITypeSymbol rawImplementationType,
+        Location registrationLocation,
         out string factoryExpression,
-        out string[] methodInvocations
+        out string[] methodInvocations,
+        out DiagnosticInfo? diagnostic
     )
     {
         factoryExpression = string.Empty;
-        methodInvocations = [];
+        methodInvocations = Array.Empty<string>();
+        diagnostic = null;
         if (
-            registration.ImplementationType is not INamedTypeSymbol implementationType
+            rawImplementationType is not INamedTypeSymbol implementationType
             || implementationType.TypeKind != TypeKind.Class
             || implementationType.IsAbstract
             || implementationType.IsUnboundGenericType
         )
         {
-            var diagnostic = Diagnostic.Create(
+            diagnostic = DiagnosticInfo.Create(
                 DIDescriptors.InvalidImplementationType,
-                registration.Location,
-                registration.ImplementationType.GetName()
+                registrationLocation,
+                rawImplementationType.GetName()
             );
-            if (reportDiagnostics)
-                context.ReportDiagnostic(diagnostic);
             return false;
         }
 
         if (
-            compilation
-                .ClassifyCommonConversion(implementationType, registration.ServiceType)
-                .IsImplicit
+            compilation.ClassifyCommonConversion(implementationType, serviceType).IsImplicit
             is false
         )
         {
-            var diagnostic = Diagnostic.Create(
+            diagnostic = DiagnosticInfo.Create(
                 DIDescriptors.IncompatibleServiceType,
-                registration.Location,
+                registrationLocation,
                 implementationType.GetName(),
-                registration.ServiceType.GetName()
+                serviceType.GetName()
             );
-            if (reportDiagnostics)
-                context.ReportDiagnostic(diagnostic);
             return false;
         }
 
@@ -713,25 +854,21 @@ internal sealed class DIGenerator : IIncrementalGenerator
             constructor = markedConstructors[0];
         else
         {
-            var diagnostic = Diagnostic.Create(
+            diagnostic = DiagnosticInfo.Create(
                 DIDescriptors.AmbiguousConstructor,
-                registration.Location,
+                registrationLocation,
                 implementationType.GetName()
             );
-            if (reportDiagnostics)
-                context.ReportDiagnostic(diagnostic);
             return false;
         }
 
         if (constructor.DeclaredAccessibility < Accessibility.Internal)
         {
-            var diagnostic = Diagnostic.Create(
+            diagnostic = DiagnosticInfo.Create(
                 DIDescriptors.InaccessibleConstructor,
-                constructor.Locations.FirstOrDefault() ?? registration.Location,
+                constructor.Locations.FirstOrDefault() ?? registrationLocation,
                 implementationType.GetName()
             );
-            if (reportDiagnostics)
-                context.ReportDiagnostic(diagnostic);
             return false;
         }
 
@@ -749,14 +886,12 @@ internal sealed class DIGenerator : IIncrementalGenerator
                 || property.SetMethod.DeclaredAccessibility < Accessibility.Internal
             )
             {
-                var diagnostic = Diagnostic.Create(
+                diagnostic = DiagnosticInfo.Create(
                     DIDescriptors.InvalidInjectedProperty,
-                    property.Locations.FirstOrDefault() ?? registration.Location,
+                    property.Locations.FirstOrDefault() ?? registrationLocation,
                     property.Name,
                     implementationType.GetName()
                 );
-                if (reportDiagnostics)
-                    context.ReportDiagnostic(diagnostic);
                 return false;
             }
         }
@@ -767,14 +902,12 @@ internal sealed class DIGenerator : IIncrementalGenerator
             if (IsValidInjectedMethod(method))
                 continue;
 
-            var diagnostic = Diagnostic.Create(
+            diagnostic = DiagnosticInfo.Create(
                 DIDescriptors.InvalidInjectedMethod,
-                method.Locations.FirstOrDefault() ?? registration.Location,
+                method.Locations.FirstOrDefault() ?? registrationLocation,
                 method.Name,
                 implementationType.GetName()
             );
-            if (reportDiagnostics)
-                context.ReportDiagnostic(diagnostic);
             return false;
         }
 
@@ -828,11 +961,11 @@ internal sealed class DIGenerator : IIncrementalGenerator
     /// </summary>
     private static bool IsRegistrationConstructible(
         Compilation compilation,
-        Registration registration
+        ITypeSymbol rawImplementationType
     )
     {
         if (
-            registration.ImplementationType is not INamedTypeSymbol implementationType
+            rawImplementationType is not INamedTypeSymbol implementationType
             || implementationType.TypeKind != TypeKind.Class
             || implementationType.IsAbstract
             || implementationType.IsUnboundGenericType
@@ -846,7 +979,7 @@ internal sealed class DIGenerator : IIncrementalGenerator
     /// <summary>
     /// 获取注册的构造, 属性与方法的全部依赖
     /// </summary>
-    private static DependencyInfo[] GetRegistrationDependencies(
+    private static DIDependencyModel[] GetRegistrationDependencies(
         Compilation compilation,
         INamedTypeSymbol implementationType,
         IMethodSymbol constructor
@@ -863,7 +996,7 @@ internal sealed class DIGenerator : IIncrementalGenerator
                     .SelectMany(method => method.Parameters)
                     .Select(parameter => parameter.Type)
             )
-            .Select(GetDependencyInfo)
+            .Select(GetDependencyModel)
             .ToArray();
     }
 
@@ -981,28 +1114,6 @@ internal sealed class DIGenerator : IIncrementalGenerator
         return $"global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{type.GetFullName()}>(serviceProvider)";
     }
 
-    private static string SanitizeHintName(string name) =>
-        new(name.Select(character => char.IsLetterOrDigit(character) ? character : '_').ToArray());
-
-    private sealed class ConfigurationInfo(INamedTypeSymbol symbol, ClassDeclarationSyntax syntax)
-    {
-        public INamedTypeSymbol Symbol { get; } = symbol;
-        public ClassDeclarationSyntax Syntax { get; } = syntax;
-    }
-
-    private enum GraphLifetime
-    {
-        Transient,
-        Scoped,
-        Singleton,
-    }
-
-    private sealed class DependencyInfo(ITypeSymbol type, bool isEnumerable)
-    {
-        public ITypeSymbol Type { get; } = type;
-        public bool IsEnumerable { get; } = isEnumerable;
-    }
-
     private sealed class InjectedMethodEntry(
         IMethodSymbol method,
         int order,
@@ -1014,40 +1125,5 @@ internal sealed class DIGenerator : IIncrementalGenerator
         public int Order { get; set; } = order;
         public int TypeIndex { get; } = typeIndex;
         public int DeclarationIndex { get; } = declarationIndex;
-    }
-
-    private sealed class RegistrationNode(Registration registration, DependencyInfo[] dependencies)
-    {
-        public Registration Registration { get; } = registration;
-        public DependencyInfo[] Dependencies { get; } = dependencies;
-    }
-
-    private sealed class RegistrationScan(
-        ImmutableArray<Registration> registrations,
-        ImmutableArray<Diagnostic> diagnostics
-    )
-    {
-        public static RegistrationScan Empty { get; } = new([], []);
-
-        public ImmutableArray<Registration> Registrations { get; } = registrations;
-        public ImmutableArray<Diagnostic> Diagnostics { get; } = diagnostics;
-        public bool IsEmpty => Registrations.IsDefaultOrEmpty && Diagnostics.IsDefaultOrEmpty;
-    }
-
-    private sealed class Registration(
-        INamedTypeSymbol? containingType,
-        ITypeSymbol serviceType,
-        ITypeSymbol implementationType,
-        string methodName,
-        bool isServiceMapping,
-        Location location
-    )
-    {
-        public INamedTypeSymbol? ContainingType { get; } = containingType;
-        public ITypeSymbol ServiceType { get; } = serviceType;
-        public ITypeSymbol ImplementationType { get; } = implementationType;
-        public string MethodName { get; } = methodName;
-        public bool IsServiceMapping { get; } = isServiceMapping;
-        public Location Location { get; } = location;
     }
 }

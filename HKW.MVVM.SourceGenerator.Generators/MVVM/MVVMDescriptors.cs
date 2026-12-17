@@ -94,7 +94,7 @@ internal static class MVVMDescriptors
     );
 
     public static readonly DiagnosticDescriptor ObservableAsPropertyStructuralError = new(
-        id: "MVVM0009",
+        id: "MVVM0011",
         title: "ObservableAsProperty set method structural error",
         messageFormat: "ObservableAsProperty set method structural error, structural must is 'this.WhenAnyValue(...).DoSome().ToProperty(...).Value'",
         category: Category,
