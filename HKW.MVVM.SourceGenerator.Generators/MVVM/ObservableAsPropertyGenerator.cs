@@ -38,7 +38,7 @@ internal sealed class ObservableAsPropertyGenerator
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.AttributePropertyHasSetMethod,
-                propertySymbol.Locations[0],
+                propertySymbol.Locations.FirstOrDefault(),
                 nameof(MVVMGenerator.ObservableAsPropertyAttribute)
             );
             return;

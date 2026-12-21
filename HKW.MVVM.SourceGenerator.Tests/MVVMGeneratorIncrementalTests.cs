@@ -303,6 +303,39 @@ public sealed class MVVMGeneratorIncrementalTests
     }
 
     [TestMethod]
+    public void Diagnostics_ManualOnPropertyChangedOverrideWithBaseObserver_ReportsMVVM0014()
+    {
+        const string source = """
+            using System.ComponentModel;
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using HKW.MVVM.SourceGenerator;
+
+            namespace SampleApp;
+
+            public partial class BaseVm : ObservableObject
+            {
+                [ObservableProperty]
+                public string Title { get; set; } = string.Empty;
+            }
+
+            public partial class ConflictDerivedVm : BaseVm
+            {
+                [NotifyPropertyChangeFrom(nameof(Title))]
+                public bool HasTitle => string.IsNullOrEmpty(Title) is false;
+
+                protected override void OnPropertyChanged(PropertyChangedEventArgs e)
+                {
+                    base.OnPropertyChanged(e);
+                }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        var diagnostic = result.Diagnostics.Single(static d => d.Id == "MVVM0014");
+        Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
+    }
+
+    [TestMethod]
     public void ChangeArgsCache_SanitizesHyphenAndLeadingDigitAssemblyName()
     {
         var syntaxTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(ValidSource);

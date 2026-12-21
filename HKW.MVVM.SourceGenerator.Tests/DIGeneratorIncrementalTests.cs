@@ -382,4 +382,59 @@ public sealed class DIGeneratorIncrementalTests
         );
         Assert.AreEqual(DiagnosticSeverity.Error, di003.Severity);
     }
+
+    [TestMethod]
+    public void CrossAssemblyTypeWithPublicAndProtectedConstructors_SelectsPublicConstructor()
+    {
+        var externalTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+            """
+            namespace ExternalLib;
+            public class ExternalPublicAndProtectedCtor
+            {
+                public ExternalPublicAndProtectedCtor() { }
+                protected ExternalPublicAndProtectedCtor(int internalOnly) { }
+            }
+            """
+        );
+        var externalCompilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+            "ExternalLib2",
+            [externalTree],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary
+            )
+        );
+        using var peStream = new MemoryStream();
+        var emitResult = externalCompilation.Emit(peStream);
+        Assert.IsTrue(emitResult.Success);
+        peStream.Position = 0;
+        var externalRef = MetadataReference.CreateFromStream(peStream);
+
+        const string source = """
+            using ExternalLib;
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed partial class ExternalPublicServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    Register<ExternalPublicAndProtectedCtor>();
+                }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<DIGenerator>(
+            [source],
+            [.. AdditionalReferences, externalRef]
+        );
+        result.ThrowIfErrors();
+        var generated = result.GetGeneratedSources().Single().Value;
+        StringAssert.Contains(
+            generated,
+            "new global::ExternalLib.ExternalPublicAndProtectedCtor()"
+        );
+    }
 }

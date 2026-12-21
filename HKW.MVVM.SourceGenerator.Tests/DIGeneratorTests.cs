@@ -582,6 +582,54 @@ public sealed class DIGeneratorTests
         await all;
     }
 
+    [TestMethod]
+    public async Task AsyncDisposableRejectedOnSyncContextDoesNotDeadlock()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var service = new ContextCapturingAsyncDisposable();
+        var provider = new DIServiceProvider(
+            new ServiceCollection().AddTransient(_ =>
+            {
+                entered.Set();
+                release.Wait();
+                return service;
+            })
+        );
+
+        var tcs = new TaskCompletionSource<Exception?>();
+        var worker = new Thread(() =>
+        {
+            // 模拟单线程 UI SynchronizationContext: 若 DisposeAsync 捕获了此上下文并同步阻塞等待, 将直接死锁
+            var syncContext = new BlockingSyncContext();
+            SynchronizationContext.SetSynchronizationContext(syncContext);
+            try
+            {
+                _ = provider.GetRequiredService<ContextCapturingAsyncDisposable>();
+                tcs.SetResult(null);
+            }
+            catch (Exception ex)
+            {
+                tcs.SetResult(ex);
+            }
+        });
+        worker.IsBackground = true;
+        worker.Start();
+
+        Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(5)));
+        provider.Dispose();
+        release.Set();
+
+        var completed = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.AreSame(
+            tcs.Task,
+            completed,
+            "Rejected IAsyncDisposable deadlocked under SynchronizationContext."
+        );
+        Assert.IsInstanceOfType<ObjectDisposedException>(await tcs.Task);
+        Assert.IsTrue(service.IsDisposed);
+    }
+
     private static DIServiceProvider CreateCaptiveProvider(
         HKW.MVVM.SourceGenerator.ServiceProviderOptions options
     )
@@ -817,6 +865,25 @@ public sealed class RaceDisposable : IDisposable
     public bool IsDisposed { get; private set; }
 
     public void Dispose() => IsDisposed = true;
+}
+
+public sealed class ContextCapturingAsyncDisposable : IAsyncDisposable
+{
+    public bool IsDisposed { get; private set; }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Task.Yield();
+        IsDisposed = true;
+    }
+}
+
+public sealed class BlockingSyncContext : SynchronizationContext
+{
+    public override void Post(SendOrPostCallback d, object? state)
+    {
+        // 故意不调度回调用线程, 模拟已被同步阻塞的 UI 线程消息队列
+    }
 }
 
 public sealed class CountingDisposable(

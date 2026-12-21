@@ -46,7 +46,7 @@ internal sealed class RelayCommandGenerator
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.RelayCommandParametersGreaterThan1,
-                methodSymbol.Locations[0]
+                methodSymbol.Locations.FirstOrDefault()
             );
             return;
         }
@@ -94,9 +94,10 @@ internal sealed class RelayCommandGenerator
                 );
                 return;
             }
-            // 如果指定的 CanExecute 属性不是可观察属性, 则诊断
-            if (
-                property
+            // 如果指定的 CanExecute 属性不是可观察属性 (自身特性或作为 [NotifyPropertyChangedFor] 目标), 则诊断
+            var isObservable =
+                _classInfo.NotifiedPropertyNames.Contains(property.Name)
+                || property
                     .GetAttributes()
                     .Any(static x =>
                         x.AttributeClass is not null
@@ -110,9 +111,8 @@ internal sealed class RelayCommandGenerator
                             )
                             || x.AttributeClass.IsName(MVVMGenerator.ObservableAsPropertyAttribute)
                         )
-                    )
-                is false
-            )
+                    );
+            if (isObservable is false)
             {
                 _classInfo.ReportDiagnostic(
                     MVVMDescriptors.RelayCommandCanExecutePropertyNotObservable,

@@ -84,11 +84,11 @@ internal sealed class ClassInfo
 
         HelperPropertyName = Name + "ObservableHelper";
         HelperObjectName = Name + "ObservableObjectHelper";
-        var observableHelperFieldName = "_" + HelperPropertyName.FirstLetterToLower();
+        HelperFieldName = "_" + HelperPropertyName.FirstLetterToLower();
         Members.Add(
             MVVMGeneratedMemberModel.CreateField(
                 HelperObjectName,
-                observableHelperFieldName,
+                HelperFieldName,
                 defaultValue: "default!"
             )
         );
@@ -96,7 +96,7 @@ internal sealed class ClassInfo
             MVVMGeneratedMemberModel.CreateProperty(
                 HelperObjectName,
                 HelperPropertyName,
-                $"=> {observableHelperFieldName} ?? ({observableHelperFieldName} = new(this));",
+                $"=> {HelperFieldName} ?? ({HelperFieldName} = new(this));",
                 accessibility: classSymbol.IsSealed
                     ? Accessibility.Private
                     : Accessibility.Protected,
@@ -115,10 +115,12 @@ internal sealed class ClassInfo
     public List<IMethodSymbol> Methods { get; } = [];
     public Dictionary<string, IPropertySymbol> PropertyByName { get; } = [];
     public Dictionary<string, IPropertySymbol> AllPropertyByName { get; } = [];
+    public HashSet<string> NotifiedPropertyNames { get; } = new(StringComparer.Ordinal);
     public string Usings { get; }
     public ClassDeclarationSyntax DeclarationSyntax { get; }
     public INamedTypeSymbol ClassSymbol { get; }
 
+    public string HelperFieldName { get; }
     public string HelperPropertyName { get; }
     public string HelperObjectName { get; }
 
@@ -244,79 +246,142 @@ internal sealed class ClassInfo
     {
         if (BasePropertyChangingMemberByName.Count > 0)
         {
-            var contents = new List<string>
-            {
-                "base.OnPropertyChanging(e);",
-                "switch (e.PropertyName)",
-                "{",
-            };
-            foreach (
-                var pair in BasePropertyChangingMemberByName.OrderBy(
-                    static p => p.Key,
-                    StringComparer.Ordinal
-                )
-            )
-            {
-                contents.Add($"    case \"{pair.Key}\":");
-                foreach (var action in pair.Value)
-                    contents.Add($"        {HelperPropertyName}.{action}");
-                contents.Add("        break;");
-            }
-            contents.Add("}");
-            Members.Add(
-                MVVMGeneratedMemberModel.CreateMethod(
-                    GeneratorHelper.VoidName,
-                    "OnPropertyChanging",
-                    new EquatableArray<string>(contents),
-                    accessibility: Accessibility.Protected,
-                    generateType: MethodGenerateType.Override,
-                    parameters: new EquatableArray<MVVMParameterModel>(
-                        new[]
-                        {
-                            new MVVMParameterModel(MVVMGenerator.PropertyChangingEventArgs, "e"),
-                        }
-                    )
-                )
+            var existingOverride = FindPropertyEventOverride(
+                "OnPropertyChanging",
+                "System.ComponentModel.PropertyChangingEventArgs"
             );
+            if (existingOverride is not null)
+            {
+                ReportDiagnostic(
+                    MVVMDescriptors.ManualPropertyChangeOverrideConflict,
+                    existingOverride.Locations.FirstOrDefault(),
+                    Name,
+                    "OnPropertyChanging(PropertyChangingEventArgs)"
+                );
+            }
+            else
+            {
+                var contents = BuildBasePropertySwitchBody(
+                    "base.OnPropertyChanging(e);",
+                    BasePropertyChangingMemberByName
+                );
+                Members.Add(
+                    MVVMGeneratedMemberModel.CreateMethod(
+                        GeneratorHelper.VoidName,
+                        "OnPropertyChanging",
+                        new EquatableArray<string>(contents),
+                        accessibility: Accessibility.Protected,
+                        generateType: MethodGenerateType.Override,
+                        parameters: new EquatableArray<MVVMParameterModel>(
+                            new[]
+                            {
+                                new MVVMParameterModel(
+                                    MVVMGenerator.PropertyChangingEventArgs,
+                                    "e"
+                                ),
+                            }
+                        )
+                    )
+                );
+            }
         }
 
         if (BasePropertyChangedMemberByName.Count > 0)
         {
-            var contents = new List<string>
+            var existingOverride = FindPropertyEventOverride(
+                "OnPropertyChanged",
+                "System.ComponentModel.PropertyChangedEventArgs"
+            );
+            if (existingOverride is not null)
             {
-                "base.OnPropertyChanged(e);",
-                "switch (e.PropertyName)",
-                "{",
-            };
-            foreach (
-                var pair in BasePropertyChangedMemberByName.OrderBy(
-                    static p => p.Key,
-                    StringComparer.Ordinal
-                )
+                ReportDiagnostic(
+                    MVVMDescriptors.ManualPropertyChangeOverrideConflict,
+                    existingOverride.Locations.FirstOrDefault(),
+                    Name,
+                    "OnPropertyChanged(PropertyChangedEventArgs)"
+                );
+            }
+            else
+            {
+                var contents = BuildBasePropertySwitchBody(
+                    "base.OnPropertyChanged(e);",
+                    BasePropertyChangedMemberByName
+                );
+                Members.Add(
+                    MVVMGeneratedMemberModel.CreateMethod(
+                        GeneratorHelper.VoidName,
+                        "OnPropertyChanged",
+                        new EquatableArray<string>(contents),
+                        accessibility: Accessibility.Protected,
+                        generateType: MethodGenerateType.Override,
+                        parameters: new EquatableArray<MVVMParameterModel>(
+                            new[]
+                            {
+                                new MVVMParameterModel(MVVMGenerator.PropertyChangedEventArgs, "e"),
+                            }
+                        )
+                    )
+                );
+            }
+        }
+    }
+
+    private IMethodSymbol? FindPropertyEventOverride(string methodName, string eventArgsFullName)
+    {
+        foreach (var method in Methods)
+        {
+            if (
+                method.Name == methodName
+                && method.IsOverride
+                && method.Parameters.Length == 1
+                && method.Parameters[0].Type.GetFullName() == eventArgsFullName
             )
             {
-                contents.Add($"    case \"{pair.Key}\":");
-                foreach (var action in pair.Value)
-                    contents.Add($"        {HelperPropertyName}.{action}");
-                contents.Add("        break;");
+                return method;
             }
-            contents.Add("}");
-            Members.Add(
-                MVVMGeneratedMemberModel.CreateMethod(
-                    GeneratorHelper.VoidName,
-                    "OnPropertyChanged",
-                    new EquatableArray<string>(contents),
-                    accessibility: Accessibility.Protected,
-                    generateType: MethodGenerateType.Override,
-                    parameters: new EquatableArray<MVVMParameterModel>(
-                        new[]
-                        {
-                            new MVVMParameterModel(MVVMGenerator.PropertyChangedEventArgs, "e"),
-                        }
-                    )
-                )
-            );
         }
+        return null;
+    }
+
+    private List<string> BuildBasePropertySwitchBody(
+        string baseCall,
+        Dictionary<string, List<string>> actionsByBaseProperty
+    )
+    {
+        var contents = new List<string> { baseCall, "switch (e.PropertyName)", "{" };
+        var allActions = new List<string>();
+        var seenAllActions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (
+            var pair in actionsByBaseProperty.OrderBy(static p => p.Key, StringComparer.Ordinal)
+        )
+        {
+            contents.Add($"    case \"{pair.Key}\":");
+            foreach (var action in pair.Value)
+            {
+                var invocation = FormatHelperInvocation(action);
+                contents.Add($"        {invocation}");
+                if (seenAllActions.Add(invocation))
+                    allActions.Add(invocation);
+            }
+            contents.Add("        break;");
+        }
+
+        // 遵循 WPF/MVVM 约定: PropertyName 为 null 或空字符串表示对象所有属性已变更
+        contents.Add("    case null:");
+        contents.Add("    case \"\":");
+        foreach (var invocation in allActions)
+            contents.Add($"        {invocation}");
+        contents.Add("        break;");
+        contents.Add("}");
+        return contents;
+    }
+
+    private string FormatHelperInvocation(string action)
+    {
+        // 命令通知字段为懒加载, 通过后备字段空条件调用避免在命令从未访问时提前实例化 Helper
+        if (action.StartsWith("_", StringComparison.Ordinal))
+            return $"{HelperFieldName}?.{action}";
+        return $"{HelperPropertyName}.{action}";
     }
 
     internal static EquatableArray<MVVMContainingTypeModel> BuildContainingTypes(

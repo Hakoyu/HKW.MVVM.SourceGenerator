@@ -293,7 +293,7 @@ public sealed class DIGenerator : IIncrementalGenerator
         if (isConstructible)
         {
             var namedImplementation = (INamedTypeSymbol)implementationType;
-            var constructor = SelectConstructor(namedImplementation)!;
+            var constructor = SelectConstructor(compilation, namedImplementation)!;
             dependencies = GetRegistrationDependencies(
                 compilation,
                 namedImplementation,
@@ -798,9 +798,28 @@ public sealed class DIGenerator : IIncrementalGenerator
         )
         && isPartial;
 
-    private static IMethodSymbol? SelectConstructor(INamedTypeSymbol implementationType)
+    private static ImmutableArray<IMethodSymbol> GetCandidateConstructors(
+        Compilation compilation,
+        INamedTypeSymbol implementationType
+    )
     {
         var constructors = implementationType.InstanceConstructors;
+        // 外部程序集类型无法标注 [DIConstructor], 仅保留对当前程序集可见的构造函数
+        if (implementationType.ContainingAssembly.SymbolEquals(compilation.Assembly) is false)
+        {
+            return constructors
+                .Where(c => compilation.IsSymbolAccessibleWithin(c, compilation.Assembly))
+                .ToImmutableArray();
+        }
+        return constructors;
+    }
+
+    private static IMethodSymbol? SelectConstructor(
+        Compilation compilation,
+        INamedTypeSymbol implementationType
+    )
+    {
+        var constructors = GetCandidateConstructors(compilation, implementationType);
         var markedConstructors = constructors
             .Where(static constructor => constructor.HasAttribute(DIConstructorAttributeName))
             .ToImmutableArray();
@@ -892,7 +911,7 @@ public sealed class DIGenerator : IIncrementalGenerator
             return false;
         }
 
-        var constructors = implementationType.InstanceConstructors;
+        var constructors = GetCandidateConstructors(compilation, implementationType);
         if (constructors.Length == 0)
         {
             diagnostic = DiagnosticInfo.Create(
@@ -1035,7 +1054,7 @@ public sealed class DIGenerator : IIncrementalGenerator
             || implementationType.TypeKind != TypeKind.Class
             || implementationType.IsAbstract
             || implementationType.IsUnboundGenericType
-            || SelectConstructor(implementationType) is not { } constructor
+            || SelectConstructor(compilation, implementationType) is not { } constructor
             || constructor.DeclaredAccessibility < Accessibility.Internal
             || compilation.IsSymbolAccessibleWithin(constructor, compilation.Assembly) is false
         )

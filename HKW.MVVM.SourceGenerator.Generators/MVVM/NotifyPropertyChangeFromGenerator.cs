@@ -158,6 +158,10 @@ internal sealed class NotifyPropertyChangeFromGenerator
     {
         foreach (var info in infoByProperty.Values)
         {
+            if (info.PropertyNames.Count == 0)
+                continue;
+
+            _classInfo.NotifiedPropertyNames.Add(info.Property.Name);
             foreach (var param in info.PropertyNames)
             {
                 _classInfo.AddPropertyChangingAction(param, info.ChangingMethodName + "();");

@@ -119,4 +119,13 @@ internal static class MVVMDescriptors
         DiagnosticSeverity.Error,
         isEnabledByDefault: true
     );
+
+    public static readonly DiagnosticDescriptor ManualPropertyChangeOverrideConflict = new(
+        id: "MVVM0014",
+        title: "Manual property change override conflicts with generated base property observer",
+        messageFormat: "Class '{0}' already overrides '{1}', which conflicts with generated base property change forwarding",
+        category: Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true
+    );
 }

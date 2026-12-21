@@ -561,12 +561,10 @@ public sealed class DIServiceProvider
             }
             else if (service is IAsyncDisposable asyncDisposable)
             {
-                // 在线程池上下文等待异步释放, 避免在 UI SynchronizationContext 下同步阻塞导致死锁
-                var valueTask = asyncDisposable.DisposeAsync();
-                if (valueTask.IsCompletedSuccessfully is false)
-                {
-                    Task.Run(() => valueTask.AsTask()).GetAwaiter().GetResult();
-                }
+                // 将 DisposeAsync() 的调用本身放到线程池执行, 避免捕获调用线程的 SynchronizationContext 导致死锁
+                Task.Run(async () => await asyncDisposable.DisposeAsync().ConfigureAwait(false))
+                    .GetAwaiter()
+                    .GetResult();
             }
         }
 

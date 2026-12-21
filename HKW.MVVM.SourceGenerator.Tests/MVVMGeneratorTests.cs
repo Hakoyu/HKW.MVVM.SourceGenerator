@@ -252,6 +252,56 @@ public sealed class MVVMGeneratorTests
     }
 
     [TestMethod]
+    public void RelayCommand_CanExecuteTargetingNotifyPropertyChangedForPropertyWorks()
+    {
+        var model = new TestModel();
+        var changedCount = 0;
+        model.SaveLongNameCommand.CanExecuteChanged += (_, _) => changedCount++;
+
+        Assert.IsFalse(model.SaveLongNameCommand.CanExecute(null));
+        model.Name = "Alice";
+
+        Assert.IsTrue(model.SaveLongNameCommand.CanExecute(null));
+        Assert.AreEqual(1, changedCount);
+    }
+
+    [TestMethod]
+    public void DerivedViewModel_BaseBroadcastEmptyPropertyNameNotifiesDerivedAndCommands()
+    {
+        var model = new DerivedObservingBaseModel();
+        var changes = new List<string?>();
+        var canExecuteChanged = 0;
+        model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+        model.RunOnBaseCommand.CanExecuteChanged += (_, _) => canExecuteChanged++;
+
+        model.RaiseAllChanged();
+
+        CollectionAssert.Contains(changes, nameof(DerivedObservingBaseModel.HasBaseTitle));
+        Assert.AreEqual(1, canExecuteChanged);
+    }
+
+    [TestMethod]
+    public void NestedViewModelInsideGenericOuter_WorksEndToEnd()
+    {
+        var model = new GenericOuterContainer<string>.InnerObservableModel { Payload = "ok" };
+        var changes = new List<string?>();
+        model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+        model.Payload = "updated";
+
+        Assert.AreEqual("updated", model.Payload);
+        Assert.AreEqual("updated!", model.PayloadCache);
+        CollectionAssert.Contains(
+            changes,
+            nameof(GenericOuterContainer<string>.InnerObservableModel.Payload)
+        );
+        CollectionAssert.Contains(
+            changes,
+            nameof(GenericOuterContainer<string>.InnerObservableModel.PayloadCache)
+        );
+    }
+
+    [TestMethod]
     public void ObservableAsProperty_PreservesLiteralThisAndOuterMemberAccess()
     {
         var model = new TestModel();
@@ -404,6 +454,9 @@ public partial class TestModel : ObservableObject
     [RelayCommand(CanExecute = nameof(IsNameValid))]
     private void Save() => SaveCount++;
 
+    [RelayCommand(CanExecute = nameof(IsNameLengthValid))]
+    private void SaveLongName() => SaveCount++;
+
     public int SelectedValue { get; private set; }
 
     [RelayCommand]
@@ -463,6 +516,8 @@ public partial class BaseObservableViewModel : ObservableObject
 {
     [ObservableProperty]
     public string BaseTitle { get; set; } = string.Empty;
+
+    public void RaiseAllChanged() => OnPropertyChanged(string.Empty);
 }
 
 public partial class DerivedObservingBaseModel : BaseObservableViewModel
@@ -480,6 +535,18 @@ public partial class OuterContainer
     {
         [ObservableProperty]
         public int Count { get; set; }
+    }
+}
+
+public partial class GenericOuterContainer<T>
+{
+    public partial class InnerObservableModel : ObservableObject
+    {
+        [ObservableProperty]
+        public T Payload { get; set; } = default!;
+
+        [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(Payload))]
+        public string PayloadCache => $"{Payload}!";
     }
 }
 

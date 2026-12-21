@@ -48,7 +48,11 @@ public class ModuleWeaver : BaseModuleWeaver
         {
             if (property.IsDefined(context.ObservablePropertyAttribute))
                 return true;
-            if (property.IsDefined(context.ObservableAsPropertyAttribute))
+            if (
+                context.HKWMVVM is not null
+                && context.ObservableAsPropertyHelper is not null
+                && property.IsDefined(context.ObservableAsPropertyAttribute)
+            )
                 return true;
             if (
                 property.IsDefined(context.NotifyPropertyChangeFromAttribute)

@@ -28,9 +28,16 @@ internal sealed class ClassInfo
         {
             GenericType = Type.MakeGenericInstanceType([.. Type.GenericParameters]);
             // 在外层类的方法体中引用嵌套 Helper 类型时, 泛型实参必须使用外层类自身的 GenericParameters
-            HelperGenericType = HelperType.HasGenericParameters
-                ? HelperType.MakeGenericInstanceType([.. Type.GenericParameters])
-                : null;
+            if (HelperType.HasGenericParameters)
+            {
+                if (HelperType.GenericParameters.Count != Type.GenericParameters.Count)
+                {
+                    throw new WeaverException(
+                        $"Generic parameter count mismatch between '{Type.FullName}' ({Type.GenericParameters.Count}) and '{HelperType.FullName}' ({HelperType.GenericParameters.Count})."
+                    );
+                }
+                HelperGenericType = HelperType.MakeGenericInstanceType([.. Type.GenericParameters]);
+            }
             HelperPropertyGetMethod = helperProperty.GetMethod.Bind(GenericType);
         }
         else
