@@ -1,9 +1,7 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using HKW.SourceGeneratorUtils;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace HKW.MVVM.SourceGenerator;
@@ -23,25 +21,8 @@ internal sealed class ClassInfo
         DeclarationSyntax = declarationSyntax;
         ClassSymbol = classSymbol;
         Name = classSymbol.Name;
-        Namespace = classSymbol.ContainingNamespace.IsGlobalNamespace
-            ? null
-            : classSymbol.ContainingNamespace.ToDisplayString();
-        var usings = new List<string>();
-        var seenUsings = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var syntaxRef in classSymbol.DeclaringSyntaxReferences)
-        {
-            if (
-                syntaxRef.SyntaxTree.GetRoot(CancellationToken.None) is not CompilationUnitSyntax cu
-            )
-                continue;
-            foreach (var usingDirective in cu.Usings)
-            {
-                var text = usingDirective.ToString();
-                if (seenUsings.Add(text))
-                    usings.Add(text);
-            }
-        }
-        Usings = string.Join("\n", usings);
+        Namespace = classSymbol.GetNamespaceOrNull();
+        Usings = string.Join("\n", classSymbol.GetAllUsings());
 
         // 分析当前类声明的所有成员
         foreach (var member in classSymbol.GetMembers())
@@ -209,28 +190,17 @@ internal sealed class ClassInfo
             .OrderBy(static x => x, StringComparer.Ordinal)
             .ToArray();
         var changedArgs = ChangedArgNames.OrderBy(static x => x, StringComparer.Ordinal).ToArray();
-        var constraintClauses = new List<string>();
-        foreach (var syntaxRef in ClassSymbol.DeclaringSyntaxReferences)
-        {
-            if (
-                syntaxRef.GetSyntax(CancellationToken.None) is ClassDeclarationSyntax partialDecl
-                && partialDecl.ConstraintClauses.Count > 0
-            )
-            {
-                constraintClauses.Add(partialDecl.ConstraintClauses.ToString());
-            }
-        }
         return new MVVMClassModel(
             HintName: ClassSymbol.GetSafeHintName(),
             Namespace: Namespace,
-            ContainingTypes: BuildContainingTypes(ClassSymbol),
+            ContainingTypes: ContainingTypeInfo.FromSymbol(ClassSymbol),
             TypeName: TypeName,
             FullTypeName: FullTypeName,
             Accessibility: ClassSymbol.DeclaredAccessibility,
             IsAbstract: ClassSymbol.IsAbstract,
             HasSameNameBaseType: HasSameNameBaseType,
             Usings: Usings,
-            ConstraintClauses: string.Join(" ", constraintClauses),
+            ConstraintClauses: ClassSymbol.GetAllConstraintClauses(),
             HelperObjectName: HelperObjectName,
             ShouldEmitSource: true,
             Members: new EquatableArray<MVVMGeneratedMemberModel>(Members),
@@ -254,7 +224,7 @@ internal sealed class ClassInfo
             {
                 ReportDiagnostic(
                     MVVMDescriptors.ManualPropertyChangeOverrideConflict,
-                    existingOverride.Locations.FirstOrDefault(),
+                    existingOverride.GetSafeLocation(),
                     Name,
                     "OnPropertyChanging(PropertyChangingEventArgs)"
                 );
@@ -296,7 +266,7 @@ internal sealed class ClassInfo
             {
                 ReportDiagnostic(
                     MVVMDescriptors.ManualPropertyChangeOverrideConflict,
-                    existingOverride.Locations.FirstOrDefault(),
+                    existingOverride.GetSafeLocation(),
                     Name,
                     "OnPropertyChanged(PropertyChangedEventArgs)"
                 );
@@ -382,57 +352,5 @@ internal sealed class ClassInfo
         if (action.StartsWith("_", StringComparison.Ordinal))
             return $"{HelperFieldName}?.{action}";
         return $"{HelperPropertyName}.{action}";
-    }
-
-    internal static EquatableArray<MVVMContainingTypeModel> BuildContainingTypes(
-        INamedTypeSymbol classSymbol
-    )
-    {
-        if (classSymbol.ContainingType is null)
-            return EquatableArray<MVVMContainingTypeModel>.Empty;
-
-        var list = new List<MVVMContainingTypeModel>();
-        for (
-            var containing = classSymbol.ContainingType;
-            containing is not null;
-            containing = containing.ContainingType
-        )
-        {
-            var firstDecl = containing
-                .DeclaringSyntaxReferences.Select(static r => r.GetSyntax(CancellationToken.None))
-                .OfType<TypeDeclarationSyntax>()
-                .FirstOrDefault();
-            var keyword = containing.TypeKind switch
-            {
-                TypeKind.Struct => containing.IsRecord ? "record struct" : "struct",
-                TypeKind.Interface => "interface",
-                _ => containing.IsRecord ? "record class" : "class",
-            };
-            var accessibility = containing.DeclaredAccessibility.ToCode();
-            var modifiers = string.IsNullOrEmpty(accessibility)
-                ? string.Empty
-                : accessibility + " ";
-            if (containing.IsStatic)
-                modifiers += "static ";
-            else if (containing.IsAbstract && containing.TypeKind == TypeKind.Class)
-                modifiers += "abstract ";
-            var typeParams = firstDecl?.TypeParameterList?.ToString() ?? string.Empty;
-            var header = $"{modifiers}partial {keyword} {containing.Name}{typeParams}";
-
-            var constraints = new List<string>();
-            foreach (var syntaxRef in containing.DeclaringSyntaxReferences)
-            {
-                if (
-                    syntaxRef.GetSyntax(CancellationToken.None) is TypeDeclarationSyntax decl
-                    && decl.ConstraintClauses.Count > 0
-                )
-                {
-                    constraints.Add(decl.ConstraintClauses.ToString());
-                }
-            }
-            list.Add(new MVVMContainingTypeModel(header, string.Join(" ", constraints)));
-        }
-        list.Reverse();
-        return new EquatableArray<MVVMContainingTypeModel>(list);
     }
 }

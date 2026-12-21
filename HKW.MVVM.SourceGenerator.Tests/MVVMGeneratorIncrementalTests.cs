@@ -178,8 +178,7 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "MVVM0001");
-        Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
+        result.AssertHasDiagnostic("MVVM0001", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
@@ -199,9 +198,11 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "MVVM0005");
-        Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
-        StringAssert.Contains(diagnostic.GetMessage(), "DoesNotExist");
+        result.AssertHasDiagnostic(
+            "MVVM0005",
+            DiagnosticSeverity.Error,
+            messageContains: "DoesNotExist"
+        );
     }
 
     [TestMethod]
@@ -221,8 +222,8 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "MVVM0011");
-        Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.HasCount(1, result.GetDiagnostics("MVVM0011"));
+        result.AssertHasDiagnostic("MVVM0011", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
@@ -282,10 +283,8 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        var ids = result.Diagnostics.Select(static d => d.Id).ToHashSet();
-
-        CollectionAssert.IsSubsetOf(
-            new[]
+        foreach (
+            var id in new[]
             {
                 "MVVM0002",
                 "MVVM0003",
@@ -297,9 +296,11 @@ public sealed class MVVMGeneratorIncrementalTests
                 "MVVM0010",
                 "MVVM0012",
                 "MVVM0013",
-            },
-            ids.ToArray()
-        );
+            }
+        )
+        {
+            result.AssertHasDiagnostic(id);
+        }
     }
 
     [TestMethod]
@@ -331,50 +332,48 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "MVVM0014");
-        Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
+        result.AssertHasDiagnostic("MVVM0014", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
     public void ChangeArgsCache_SanitizesHyphenAndLeadingDigitAssemblyName()
     {
-        var syntaxTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(ValidSource);
-        var baseRefs = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-            .Split(Path.PathSeparator)
-            .Select(static path => (MetadataReference)MetadataReference.CreateFromFile(path));
-        var compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+        var compilation = TestHelper.CreateCompilation(
             "123-My.App-UI",
-            [syntaxTree],
-            baseRefs.Concat(AdditionalReferences),
-            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(
-                OutputKind.DynamicallyLinkedLibrary
-            )
+            ValidSource,
+            additionalReferences: AdditionalReferences,
+            fixedAssemblyName: true
         );
-        var driver = Microsoft.CodeAnalysis.CSharp.CSharpGeneratorDriver.Create(
-            new MVVMGenerator()
-        );
-        driver.RunGeneratorsAndUpdateCompilation(
-            compilation,
-            out var outputCompilation,
-            out var diagnostics
-        );
+        var result = TestHelper.RunGeneratorFromCompilation<MVVMGenerator>(compilation);
+        result.ThrowIfErrors();
 
-        Assert.IsFalse(diagnostics.Any(static d => d.Severity == DiagnosticSeverity.Error));
-        var compileErrors = outputCompilation
-            .GetDiagnostics()
-            .Where(static d => d.Severity == DiagnosticSeverity.Error)
-            .ToArray();
-        Assert.IsEmpty(
-            compileErrors,
-            string.Join(Environment.NewLine, compileErrors.Select(static d => d.ToString()))
-        );
-
-        var cacheTree = outputCompilation.SyntaxTrees.Single(static t =>
-            t.FilePath.EndsWith("ChangeArgsCache.g.cs", StringComparison.Ordinal)
-        );
+        var cacheSource = result.GetGeneratedSources()["ChangeArgsCache.g.cs"];
         StringAssert.Contains(
-            cacheTree.ToString(),
+            cacheSource,
             "internal static class _123_My_App_UI_PropertyChangedArgsCache"
         );
+    }
+
+    [TestMethod]
+    public void FileLocalContainingOrTargetType_IsSkippedWithoutUnhandledException()
+    {
+        const string source = """
+            using CommunityToolkit.Mvvm.ComponentModel;
+
+            namespace SampleApp;
+
+            file partial class FileOuter
+            {
+                public partial class InnerVm : ObservableObject
+                {
+                    [ObservableProperty]
+                    public string Name { get; set; } = string.Empty;
+                }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        result.ThrowIfErrors();
+        Assert.IsEmpty(result.GetGeneratedSources());
     }
 }

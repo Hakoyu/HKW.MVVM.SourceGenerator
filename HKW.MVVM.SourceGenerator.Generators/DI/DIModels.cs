@@ -50,7 +50,7 @@ internal sealed record DIRegistrationModel(
     DIGraphLifetime Lifetime,
     string SourceFilePath,
     int SourceSpanStart,
-    DiagnosticInfo LocationAnchor,
+    DiagnosticLocationInfo LocationAnchor,
     bool IsConstructible,
     string? FactoryExpression,
     EquatableArray<string> MethodInvocations,
@@ -66,7 +66,7 @@ internal sealed record DIRegistrationModel(
         params string[] messageArgs
     )
     {
-        return LocationAnchor.WithDescriptor(descriptor, messageArgs);
+        return LocationAnchor.CreateDiagnostic(descriptor, messageArgs);
     }
 }
 

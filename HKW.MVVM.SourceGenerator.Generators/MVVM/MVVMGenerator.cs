@@ -91,23 +91,24 @@ public sealed class MVVMGenerator : IIncrementalGenerator
             return null;
 
         // 对分部类只在首个声明语法节点上生成一次, 避免重复 HintName
-        var firstSyntaxRef = classSymbol.DeclaringSyntaxReferences.FirstOrDefault();
-        if (
-            firstSyntaxRef is not null
-            && ReferenceEquals(firstSyntaxRef.GetSyntax(cancellationToken), declaredClass) is false
-        )
+        if (classSymbol.IsFirstDeclaration(declaredClass, cancellationToken) is false)
+            return null;
+
+        // file 局部类型无法在另一个生成的 .g.cs 文件中声明 partial 分部成员, 直接跳过生成避免未处理异常
+        if (HasFileLocalDeclaration(classSymbol, cancellationToken))
             return null;
 
         // 检查目标类及所有外层嵌套类型是否均为 partial
-        var nonPartialLocation = FindNonPartialLocation(classSymbol, cancellationToken);
+        var nonPartialLocation = classSymbol.FindNonPartialDeclarationLocation(
+            includeContainingTypes: true,
+            cancellationToken: cancellationToken
+        );
         if (nonPartialLocation is not null)
         {
             return new MVVMClassModel(
                 HintName: classSymbol.GetSafeHintName(),
-                Namespace: classSymbol.ContainingNamespace.IsGlobalNamespace
-                    ? null
-                    : classSymbol.ContainingNamespace.ToDisplayString(),
-                ContainingTypes: EquatableArray<MVVMContainingTypeModel>.Empty,
+                Namespace: classSymbol.GetNamespaceOrNull(),
+                ContainingTypes: EquatableArray<ContainingTypeInfo>.Empty,
                 TypeName: $"{classSymbol.Name}{declaredClass.TypeParameterList}",
                 FullTypeName: classSymbol.GetGlobalFullName(includeNullability: false),
                 Accessibility: classSymbol.DeclaredAccessibility,
@@ -148,21 +149,23 @@ public sealed class MVVMGenerator : IIncrementalGenerator
         return classInfo.ToModel();
     }
 
-    private static Location? FindNonPartialLocation(
-        INamedTypeSymbol classSymbol,
+    private static bool HasFileLocalDeclaration(
+        INamedTypeSymbol symbol,
         CancellationToken cancellationToken
     )
     {
-        for (var current = classSymbol; current is not null; current = current.ContainingType)
+        for (var current = symbol; current is not null; current = current.ContainingType)
         {
-            var nonPartialDecl = current
-                .DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancellationToken))
-                .OfType<TypeDeclarationSyntax>()
-                .FirstOrDefault(d => d.Modifiers.Any(SyntaxKind.PartialKeyword) is false);
-            if (nonPartialDecl is not null)
-                return nonPartialDecl.Identifier.GetLocation();
+            foreach (var syntaxRef in current.DeclaringSyntaxReferences)
+            {
+                if (
+                    syntaxRef.GetSyntax(cancellationToken) is TypeDeclarationSyntax decl
+                    && decl.Modifiers.HasFileModifier()
+                )
+                    return true;
+            }
         }
-        return null;
+        return false;
     }
 
     private static ChangeArgsCacheModel? BuildChangeArgsCacheModel(

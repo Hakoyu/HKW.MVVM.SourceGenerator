@@ -9,24 +9,16 @@ internal sealed class NotifyCanExecuteChangedForGenerator
     {
         foreach (var property in classInfo.PropertyByName.Values)
         {
-#pragma warning disable S3267
             foreach (
-                var att in property
-                    .GetAttributes()
-                    .Where(x =>
-                        x.AttributeClass!.IsName(MVVMGenerator.NotifyCanExecuteChangedForAttribute)
-                    )
+                var att in property.GetAttributes(MVVMGenerator.NotifyCanExecuteChangedForAttribute)
             )
             {
                 classInfo.ReportDiagnostic(
                     MVVMDescriptors.NotifyCanExecuteChangedForWarning,
-                    att.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
-                        att.ApplicationSyntaxReference.Span
-                    ),
+                    att.GetSafeLocation(),
                     property.Name
                 );
             }
-#pragma warning restore S3267
         }
     }
 }

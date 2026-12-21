@@ -113,7 +113,9 @@ internal sealed class NotifyPropertyChangeFromGenerator
                                 target,
                                 out var prop
                             )
-                                ? prop.Locations.FirstOrDefault()
+                                ? prop.GetSafeLocation(
+                                    _classInfo.DeclarationSyntax.Identifier.GetLocation()
+                                )
                                 : _classInfo.DeclarationSyntax.Identifier.GetLocation();
                             _classInfo.ReportDiagnostic(
                                 MVVMDescriptors.NotifyPropertyChangeFromCircularDependency,
@@ -188,9 +190,7 @@ internal sealed class NotifyPropertyChangeFromGenerator
             is false
         )
             return null;
-        var attributeLocation = attributeData.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
-            attributeData.ApplicationSyntaxReference.Span
-        );
+        var attributeLocation = attributeData.GetSafeLocation();
         // 如果有 Set 方法则诊断
         if (property.SetMethod is not null)
         {
@@ -256,11 +256,7 @@ internal sealed class NotifyPropertyChangeFromGenerator
     {
         // 支持同一属性上声明多个 [NotifyPropertyChangedFor] 特性
         var attributes = property
-            .GetAttributes()
-            .Where(static x =>
-                x.AttributeClass is not null
-                && x.AttributeClass.IsName(MVVMGenerator.NotifyPropertyChangedForAttribute)
-            )
+            .GetAttributes(MVVMGenerator.NotifyPropertyChangedForAttribute)
             .ToArray();
         if (attributes.Length == 0)
             return info;
@@ -268,10 +264,7 @@ internal sealed class NotifyPropertyChangeFromGenerator
         var validPropertyNames = new HashSet<string>();
         foreach (var attributeData in attributes)
         {
-            var attributeLocation =
-                attributeData.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
-                    attributeData.ApplicationSyntaxReference.Span
-                );
+            var attributeLocation = attributeData.GetSafeLocation();
 
             var attributeInfo = attributeData.GetInfo()!;
             var propertyNames = attributeInfo.GetParams<string>("propertyNames");

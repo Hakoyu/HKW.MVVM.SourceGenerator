@@ -1,9 +1,5 @@
-﻿using System.ComponentModel;
-using System.Linq;
-using HKW.SourceGeneratorUtils;
+﻿using HKW.SourceGeneratorUtils;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace HKW.MVVM.SourceGenerator;
 
@@ -39,16 +35,19 @@ internal sealed class ObservablePropertyGenerator
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.AttributePropertyNotHaveSetMethod,
-                propertySymbol.Locations.FirstOrDefault(),
+                propertySymbol.GetSafeLocation(),
                 nameof(MVVMGenerator.ObservablePropertyAttribute)
             );
             return;
         }
-        if (IsAutoImplementedProperty(propertySymbol) is false)
+        if (
+            propertySymbol.IsAutoProperty() is false
+            || HasSyntaxGetAndSetAccessors(propertySymbol) is false
+        )
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.ObservablePropertyNotAutoProperty,
-                propertySymbol.Locations.FirstOrDefault(),
+                propertySymbol.GetSafeLocation(),
                 propertySymbol.Name
             );
             return;
@@ -76,34 +75,18 @@ internal sealed class ObservablePropertyGenerator
         );
     }
 
-    private static bool IsAutoImplementedProperty(IPropertySymbol propertySymbol)
+    private static bool HasSyntaxGetAndSetAccessors(IPropertySymbol propertySymbol)
     {
-        if (propertySymbol.GetMethod is null || propertySymbol.SetMethod is null)
-            return false;
-
         foreach (var syntaxRef in propertySymbol.DeclaringSyntaxReferences)
         {
-            if (syntaxRef.GetSyntax() is not PropertyDeclarationSyntax propertySyntax)
-                continue;
-            if (propertySyntax.AccessorList is null)
-                return false;
-
-            var accessors = propertySyntax.AccessorList.Accessors;
-            var hasAutoGet = false;
-            var hasAutoSet = false;
-            foreach (var accessor in accessors)
-            {
-                if (accessor.Body is not null || accessor.ExpressionBody is not null)
-                    return false;
-                if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
-                    hasAutoGet = true;
-                else if (
-                    accessor.IsKind(SyntaxKind.SetAccessorDeclaration)
-                    || accessor.IsKind(SyntaxKind.InitAccessorDeclaration)
-                )
-                    hasAutoSet = true;
-            }
-            return hasAutoGet && hasAutoSet;
+            if (
+                syntaxRef.GetSyntax()
+                is Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax
+                {
+                    AccessorList.Accessors.Count: >= 2
+                }
+            )
+                return true;
         }
         return false;
     }

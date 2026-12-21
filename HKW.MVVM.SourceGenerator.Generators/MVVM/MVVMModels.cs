@@ -5,20 +5,12 @@ using Microsoft.CodeAnalysis;
 namespace HKW.MVVM.SourceGenerator;
 
 /// <summary>
-/// 嵌套外层类型声明信息 (由外到内排列)
-/// </summary>
-internal readonly record struct MVVMContainingTypeModel(
-    string DeclarationHeader,
-    string ConstraintClauses
-);
-
-/// <summary>
 /// MVVM 源生成器单类不可变值模型 (不持有任何 Roslyn 编译对象, 支持增量缓存比较)
 /// </summary>
 internal sealed record MVVMClassModel(
     string HintName,
     string? Namespace,
-    EquatableArray<MVVMContainingTypeModel> ContainingTypes,
+    EquatableArray<ContainingTypeInfo> ContainingTypes,
     string TypeName,
     string FullTypeName,
     Accessibility Accessibility,

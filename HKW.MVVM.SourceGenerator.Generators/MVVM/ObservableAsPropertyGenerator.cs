@@ -38,7 +38,7 @@ internal sealed class ObservableAsPropertyGenerator
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.AttributePropertyHasSetMethod,
-                propertySymbol.Locations.FirstOrDefault(),
+                propertySymbol.GetSafeLocation(),
                 nameof(MVVMGenerator.ObservableAsPropertyAttribute)
             );
             return;
@@ -50,9 +50,7 @@ internal sealed class ObservableAsPropertyGenerator
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.ObservableAsPropertyStructuralError,
-                att.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
-                    att.ApplicationSyntaxReference.Span
-                )
+                att.GetSafeLocation()
             );
             return;
         }
@@ -68,9 +66,7 @@ internal sealed class ObservableAsPropertyGenerator
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.ObservableAsPropertyStructuralError,
-                att.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
-                    att.ApplicationSyntaxReference.Span
-                )
+                att.GetSafeLocation()
             );
             return;
         }

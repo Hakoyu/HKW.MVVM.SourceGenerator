@@ -46,7 +46,7 @@ internal sealed class RelayCommandGenerator
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.RelayCommandParametersGreaterThan1,
-                methodSymbol.Locations.FirstOrDefault()
+                methodSymbol.GetSafeLocation()
             );
             return;
         }
@@ -78,10 +78,7 @@ internal sealed class RelayCommandGenerator
         string? validatedCanExecuteProperty = null;
         if (commandInfo.AttributeInfo.TryGetParam<string>("CanExecute", out var canExecuteProperty))
         {
-            var attributeLocation =
-                commandInfo.AttributeInfo.Data.ApplicationSyntaxReference?.SyntaxTree.GetLocation(
-                    commandInfo.AttributeInfo.Data.ApplicationSyntaxReference.Span
-                );
+            var attributeLocation = commandInfo.AttributeInfo.Data.GetSafeLocation();
             if (
                 _classInfo.AllPropertyByName.TryGetValue(canExecuteProperty, out var property)
                 is false

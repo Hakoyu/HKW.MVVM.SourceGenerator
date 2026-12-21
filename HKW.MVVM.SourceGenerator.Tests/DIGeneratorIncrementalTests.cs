@@ -86,8 +86,7 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "DI010");
-        Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
+        result.AssertHasDiagnostic("DI010", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
@@ -113,8 +112,7 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "DI011");
-        Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
+        result.AssertHasDiagnostic("DI011", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
@@ -133,8 +131,7 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "DI006");
-        Assert.AreEqual(DiagnosticSeverity.Error, diagnostic.Severity);
+        result.AssertHasDiagnostic("DI006", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
@@ -161,7 +158,7 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        Assert.IsFalse(result.Diagnostics.Any(static d => d.Id == "DI009"));
+        result.AssertNoDiagnostic("DI009");
     }
 
     [TestMethod]
@@ -186,8 +183,7 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "DI009");
-        Assert.AreEqual(DiagnosticSeverity.Warning, diagnostic.Severity);
+        result.AssertHasDiagnostic("DI009", DiagnosticSeverity.Warning);
     }
 
     [TestMethod]
@@ -212,8 +208,7 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        var diagnostic = result.Diagnostics.Single(static d => d.Id == "DI009");
-        Assert.AreEqual(DiagnosticSeverity.Warning, diagnostic.Severity);
+        result.AssertHasDiagnostic("DI009", DiagnosticSeverity.Warning);
     }
 
     [TestMethod]
@@ -319,35 +314,24 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        var di001 = result.Diagnostics.Single(static d => d.Id == "DI001");
-        StringAssert.Contains(di001.GetMessage(), "[DIConstructor]");
-
-        var ids = result.Diagnostics.Select(static d => d.Id).ToHashSet();
-        CollectionAssert.IsSubsetOf(
-            new[] { "DI001", "DI002", "DI003", "DI004", "DI007", "DI008", "DI012" },
-            ids.ToArray()
-        );
+        result.AssertHasDiagnostic("DI001", messageContains: "[DIConstructor]");
+        foreach (var id in new[] { "DI002", "DI003", "DI004", "DI007", "DI008", "DI012" })
+            result.AssertHasDiagnostic(id);
     }
 
     [TestMethod]
     public void Diagnostics_CrossAssemblyInternalConstructor_ReportsDI003()
     {
-        var externalTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+        var externalCompilation = TestHelper.CreateCompilation(
+            "ExternalLib",
             """
             namespace ExternalLib;
             public sealed class ExternalInternalCtor
             {
                 internal ExternalInternalCtor() { }
             }
-            """
-        );
-        var externalCompilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
-            "ExternalLib",
-            [externalTree],
-            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
-            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(
-                OutputKind.DynamicallyLinkedLibrary
-            )
+            """,
+            fixedAssemblyName: true
         );
         using var peStream = new MemoryStream();
         var emitResult = externalCompilation.Emit(peStream);
@@ -375,12 +359,7 @@ public sealed class DIGeneratorIncrementalTests
             [source],
             [.. AdditionalReferences, externalRef]
         );
-        var di003 = result.Diagnostics.SingleOrDefault(static d => d.Id == "DI003");
-        Assert.IsNotNull(
-            di003,
-            $"Expected DI003, actual diagnostics: [{string.Join(", ", result.Diagnostics.Select(static d => d.ToString()))}], compilation errors: [{string.Join(", ", result.OutputCompilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error).Select(static d => d.ToString()))}]"
-        );
-        Assert.AreEqual(DiagnosticSeverity.Error, di003.Severity);
+        result.AssertHasDiagnostic("DI003", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
