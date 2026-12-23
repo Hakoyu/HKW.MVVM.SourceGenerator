@@ -203,7 +203,7 @@ public static class CecilExtensions
             throw new ArgumentNullException(nameof(genericTypeDefinition));
         }
 
-        if (!genericTypeDefinition.HasGenericParameters)
+        if (genericTypeDefinition.HasGenericParameters is false)
         {
             return field;
         }

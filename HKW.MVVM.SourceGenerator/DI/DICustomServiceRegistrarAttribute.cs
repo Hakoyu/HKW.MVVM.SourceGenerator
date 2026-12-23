@@ -1,6 +1,8 @@
 namespace HKW.MVVM.SourceGenerator;
 
-/// <summary>自定义服务注册方式</summary>
+/// <summary>
+/// 自定义服务注册方式
+/// </summary>
 public enum DIServiceRegistration
 {
     /// <summary>

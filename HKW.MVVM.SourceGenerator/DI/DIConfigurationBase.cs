@@ -20,8 +20,8 @@ namespace HKW.MVVM.SourceGenerator;
 /// </para>
 /// </summary>
 /// <remarks>
-/// 无参数的注册方法仅作为编译时标记；生成的注册代码会调用可重写的工厂注册方法。
-/// 派生配置类必须是顶层、非泛型、非抽象的分部类, 并具有可访问的无参数构造函数。
+/// 无参数的注册方法仅作为编译时标记; 生成的注册代码会调用可重写的工厂注册方法.
+/// 派生配置类必须是顶层, 非泛型, 非抽象的分部类, 并具有可访问的无参数构造函数.
 /// </remarks>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public abstract class DIConfigurationBase
@@ -97,14 +97,14 @@ public abstract class DIConfigurationBase
 
     /// <summary>
     /// 声明单例自注册, 目标 <typeparamref name="T"/>
-    /// <para>源生成检测专用, 仅能在 <see cref="Configure"/> 中使用</para>
+    /// <para>源生成检测专用, 仅能在 <see cref="Configure"/> 中使用; 在容器层首次解析时创建单例</para>
     /// </summary>
     protected void RegisterSingleton<T>()
         where T : class { }
 
     /// <summary>
     /// 声明单例服务注册, 以 <typeparamref name="TService"/> 为目标注册 <typeparamref name="TImplementation"/>
-    /// <para>源生成检测专用, 仅能在 <see cref="Configure"/> 中使用</para>
+    /// <para>源生成检测专用, 仅能在 <see cref="Configure"/> 中使用; 在容器层首次解析时创建单例</para>
     /// </summary>
     protected void RegisterSingleton<TService, TImplementation>()
         where TService : class
@@ -112,14 +112,14 @@ public abstract class DIConfigurationBase
 
     /// <summary>
     /// 声明延迟创建的单例自注册, 目标 <typeparamref name="T"/>
-    /// <para>源生成检测专用, 仅能在 <see cref="Configure"/> 中使用</para>
+    /// <para>源生成检测专用, 仅能在 <see cref="Configure"/> 中使用; 与 <see cref="RegisterSingleton{T}()"/> 等价, 均在首次解析时创建单例</para>
     /// </summary>
     protected void RegisterLazySingleton<T>()
         where T : class { }
 
     /// <summary>
     /// 声明延迟创建的单例服务注册, 以 <typeparamref name="TService"/> 为目标注册 <typeparamref name="TImplementation"/>
-    /// <para>源生成检测专用, 仅能在 <see cref="Configure"/> 中使用</para>
+    /// <para>源生成检测专用, 仅能在 <see cref="Configure"/> 中使用; 与 <see cref="RegisterSingleton{TService, TImplementation}()"/> 等价, 均在首次解析时创建单例</para>
     /// </summary>
     protected void RegisterLazySingleton<TService, TImplementation>()
         where TService : class

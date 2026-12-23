@@ -1,8 +1,7 @@
 ﻿namespace HKW.MVVM.SourceGenerator;
 
 /// <summary>
-/// 观察属性
-/// <para></para>
+/// 将 <c>ObservableAsPropertyHelper&lt;T&gt;</c> 暴露为只读属性
 /// <para>
 /// 示例:
 /// <code><![CDATA[
@@ -11,31 +10,31 @@
 ///     [ObservableAsProperty]
 ///     public string FirstName =>
 ///         this.WhenAnyValue(x => x.Name)
-///             .Where(n => !string.IsNullOrWhiteSpace(n))
+///             .Where(n => string.IsNullOrWhiteSpace(n) is false)
 ///             .Select(n => n.Split(' ')[0])
 ///             .ToProperty(this, nameof(FirstName))
 ///             .Value;
 /// }
 /// ]]></code>
 /// </para>
-/// 这样就会生成代码
+/// <para>
+/// 生成并编织后等价代码:
 /// <code><![CDATA[
 /// partial class MyViewModel : ObservableObject
 /// {
 ///     [ObservableAsProperty]
-///     public string FirstName => _firstName
+///     public string FirstName => MyViewModelObservableHelper._firstNameOAPH.Value;
 ///
-///     private ObservableAsPropertyHelper<string> _firstNameOAPH;
-///
-///     protected void InitializeObject()
+///     private ObservableAsPropertyHelper<string> InitializeFirstNameOAPH()
 ///     {
-///        _fullName =
-///            this.WhenAnyValue(x => x.Name)
-///                .Where(n => !string.IsNullOrWhiteSpace(n))
-///                .Select(n => n.Split(' ')[0])
-///                .ToProperty(this, nameof(FirstName));
+///         return this.WhenAnyValue(x => x.Name)
+///             .Where(n => string.IsNullOrWhiteSpace(n) is false)
+///             .Select(n => n.Split(' ')[0])
+///             .ToProperty(this, nameof(FirstName));
 ///     }
 /// }
-/// ]]></code></summary>
+/// ]]></code>
+/// </para>
+/// </summary>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class ObservableAsPropertyAttribute : Attribute { }

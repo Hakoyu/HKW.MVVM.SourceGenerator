@@ -37,4 +37,5 @@ internal sealed class NotifyPropertyChangeFromInfo
 
     public string ChangingMethodName { get; set; }
     public string ChangedMethodName { get; set; }
+    public bool TriggeredByBaseProperty { get; set; }
 }

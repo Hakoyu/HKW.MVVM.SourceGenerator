@@ -105,7 +105,7 @@ public sealed class MVVMGeneratorIncrementalTests
     }
 
     [TestMethod]
-    public void PartialClassSplitAcrossFiles_MergesUsingsAndUsesSymbolAccessibility()
+    public void PartialClassSplitAcrossFiles_MergesUsingsWhenExpressionsMovedAndUsesSymbolAccessibility()
     {
         const string partA = """
             using CommunityToolkit.Mvvm.ComponentModel;
@@ -120,7 +120,9 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
         const string partB = """
             using System.Collections.Generic;
+            using System.Linq;
             using CommunityToolkit.Mvvm.ComponentModel;
+            using HKW.MVVM.SourceGenerator;
 
             namespace SampleApp;
 
@@ -128,6 +130,9 @@ public sealed class MVVMGeneratorIncrementalTests
             {
                 [ObservableProperty]
                 public List<int> Items { get; set; } = new();
+
+                [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(Items))]
+                public int NonZeroCount => Items.Where(static x => x != 0).Count();
             }
             """;
 
@@ -136,8 +141,119 @@ public sealed class MVVMGeneratorIncrementalTests
 
         var sources = result.GetGeneratedSources();
         var classSource = sources.Single(static kv => kv.Key != "ChangeArgsCache.g.cs").Value;
-        StringAssert.Contains(classSource, "using System.Collections.Generic;");
+        StringAssert.Contains(classSource, "using System.Linq;");
         StringAssert.Contains(classSource, "public partial class SplitWithUsingsViewModel");
+    }
+
+    [TestMethod]
+    public void PartialClass_OmitsUsingsWhenNoExpressionMovedAndPreservesNamespaceScopedUsings()
+    {
+        const string plainVm = """
+            using System.Collections.Generic;
+            using CommunityToolkit.Mvvm.ComponentModel;
+
+            namespace SampleApp;
+
+            public partial class PlainObservableViewModel : ObservableObject
+            {
+                [ObservableProperty]
+                public List<int> Items { get; set; } = new();
+            }
+            """;
+
+        var plainResult = TestHelper.RunGenerator<MVVMGenerator>([plainVm], AdditionalReferences);
+        plainResult.ThrowIfErrors();
+        var plainSource = plainResult
+            .GetGeneratedSources()
+            .Single(static kv => kv.Key != "ChangeArgsCache.g.cs")
+            .Value;
+        Assert.IsFalse(plainSource.Contains("using System.Collections.Generic;"));
+
+        const string nsScopedSource = """
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using HKW.MVVM.SourceGenerator;
+
+            namespace OuterNs.Helpers
+            {
+                public static class StringExt
+                {
+                    public static string Shout(this string value) => value + "!";
+                }
+            }
+
+            namespace OuterNs.App
+            {
+                using Helpers;
+
+                public partial class ScopedUsingViewModel : ObservableObject
+                {
+                    [ObservableProperty]
+                    public string Title { get; set; } = "hi";
+
+                    [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(Title))]
+                    public string LoudTitle => Title.Shout();
+                }
+            }
+            """;
+
+        var scopedResult = TestHelper.RunGenerator<MVVMGenerator>(
+            [nsScopedSource],
+            AdditionalReferences
+        );
+        scopedResult.ThrowIfErrors();
+        var scopedGenerated = scopedResult
+            .GetGeneratedSources()
+            .Single(static kv => kv.Key != "ChangeArgsCache.g.cs")
+            .Value;
+        var nsIndex = scopedGenerated.IndexOf("namespace OuterNs.App", StringComparison.Ordinal);
+        var usingIndex = scopedGenerated.IndexOf("using Helpers;", StringComparison.Ordinal);
+        Assert.IsGreaterThanOrEqualTo(0, nsIndex);
+        Assert.IsGreaterThan(nsIndex, usingIndex);
+    }
+
+    [TestMethod]
+    public void PartialClass_ConflictingAliasesAndGlobalUsings_DoNotBreakGeneratedCompilation()
+    {
+        const string partGlobalAndAliasA = """
+            global using System;
+            using MyAlias = System.Text.StringBuilder;
+            using CommunityToolkit.Mvvm.ComponentModel;
+
+            namespace SampleApp;
+
+            public partial class AliasConflictViewModel : ObservableObject
+            {
+                [ObservableProperty]
+                public string Raw { get; set; } = "abc";
+            }
+            """;
+
+        const string partAliasB = """
+            using MyAlias = System.String;
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using HKW.MVVM.SourceGenerator;
+
+            namespace SampleApp;
+
+            public partial class AliasConflictViewModel
+            {
+                [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(Raw))]
+                public string UpperRaw => MyAlias.Concat(Raw, "!");
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>(
+            [partGlobalAndAliasA, partAliasB],
+            AdditionalReferences
+        );
+        result.ThrowIfErrors();
+        var classSource = result
+            .GetGeneratedSources()
+            .Single(static kv => kv.Key != "ChangeArgsCache.g.cs")
+            .Value;
+        Assert.IsFalse(classSource.Contains("global using"));
+        StringAssert.Contains(classSource, "using MyAlias = System.String;");
+        Assert.IsFalse(classSource.Contains("using MyAlias = System.Text.StringBuilder;"));
     }
 
     [TestMethod]
@@ -163,7 +279,7 @@ public sealed class MVVMGeneratorIncrementalTests
     }
 
     [TestMethod]
-    public void Diagnostics_NotPartialClass_ReportsMVVM0001()
+    public void Diagnostics_NotPartialClass_ReportsHKWMVVM0001()
     {
         const string source = """
             using CommunityToolkit.Mvvm.ComponentModel;
@@ -178,11 +294,11 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        result.AssertHasDiagnostic("MVVM0001", DiagnosticSeverity.Error);
+        result.AssertHasDiagnostic("HKWMVVM0001", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
-    public void Diagnostics_RelayCommandMissingCanExecuteProperty_ReportsMVVM0005WithoutNullRef()
+    public void Diagnostics_RelayCommandMissingCanExecuteProperty_ReportsHKWMVVM0005WithoutNullRef()
     {
         const string source = """
             using CommunityToolkit.Mvvm.ComponentModel;
@@ -199,14 +315,14 @@ public sealed class MVVMGeneratorIncrementalTests
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
         result.AssertHasDiagnostic(
-            "MVVM0005",
+            "HKWMVVM0005",
             DiagnosticSeverity.Error,
             messageContains: "DoesNotExist"
         );
     }
 
     [TestMethod]
-    public void Diagnostics_ObservableAsPropertyStructuralError_ReportsUniqueMVVM0011()
+    public void Diagnostics_ObservableAsPropertyStructuralError_ReportsUniqueHKWMVVM0011()
     {
         const string source = """
             using CommunityToolkit.Mvvm.ComponentModel;
@@ -222,8 +338,8 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        Assert.HasCount(1, result.GetDiagnostics("MVVM0011"));
-        result.AssertHasDiagnostic("MVVM0011", DiagnosticSeverity.Error);
+        Assert.HasCount(1, result.GetDiagnostics("HKWMVVM0011"));
+        result.AssertHasDiagnostic("HKWMVVM0011", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
@@ -286,16 +402,16 @@ public sealed class MVVMGeneratorIncrementalTests
         foreach (
             var id in new[]
             {
-                "MVVM0002",
-                "MVVM0003",
-                "MVVM0004",
-                "MVVM0006",
-                "MVVM0007",
-                "MVVM0008",
-                "MVVM0009",
-                "MVVM0010",
-                "MVVM0012",
-                "MVVM0013",
+                "HKWMVVM0002",
+                "HKWMVVM0003",
+                "HKWMVVM0004",
+                "HKWMVVM0006",
+                "HKWMVVM0007",
+                "HKWMVVM0008",
+                "HKWMVVM0009",
+                "HKWMVVM0010",
+                "HKWMVVM0012",
+                "HKWMVVM0013",
             }
         )
         {
@@ -304,7 +420,7 @@ public sealed class MVVMGeneratorIncrementalTests
     }
 
     [TestMethod]
-    public void Diagnostics_ManualOnPropertyChangedOverrideWithBaseObserver_ReportsMVVM0014()
+    public void Diagnostics_ManualOnPropertyChangedOverrideWithBaseObserver_ReportsHKWMVVM0014()
     {
         const string source = """
             using System.ComponentModel;
@@ -332,7 +448,7 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        result.AssertHasDiagnostic("MVVM0014", DiagnosticSeverity.Error);
+        result.AssertHasDiagnostic("HKWMVVM0014", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
@@ -375,5 +491,106 @@ public sealed class MVVMGeneratorIncrementalTests
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
         result.ThrowIfErrors();
         Assert.IsEmpty(result.GetGeneratedSources());
+    }
+
+    [TestMethod]
+    public void Diagnostics_InitOnlyObservableProperty_ReportsHKWMVVM0013()
+    {
+        const string source = """
+            using CommunityToolkit.Mvvm.ComponentModel;
+
+            namespace SampleApp;
+
+            public partial class InitOnlyVm : ObservableObject
+            {
+                [ObservableProperty]
+                public string Title { get; init; } = string.Empty;
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        result.AssertHasDiagnostic("HKWMVVM0013", DiagnosticSeverity.Error);
+    }
+
+    [TestMethod]
+    public void Diagnostics_RelayCommandInvalidReturnTypeAndDuplicateCommandName_ReportHKWMVVM0015AndHKWMVVM0016()
+    {
+        const string source = """
+            using System.Threading.Tasks;
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using CommunityToolkit.Mvvm.Input;
+
+            namespace SampleApp;
+
+            public partial class InvalidCommandsVm : ObservableObject
+            {
+                [RelayCommand]
+                private int ComputeNumber() => 42;
+
+                [RelayCommand]
+                private ValueTask UnsupportedValueTaskAsync() => default;
+
+                [RelayCommand]
+                private Task<int> UnsupportedGenericTaskAsync() => Task.FromResult(1);
+
+                [RelayCommand]
+                private void Refresh() { }
+
+                [RelayCommand]
+                private Task RefreshAsync() => Task.CompletedTask;
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        Assert.HasCount(3, result.GetDiagnostics("HKWMVVM0015"));
+        Assert.HasCount(1, result.GetDiagnostics("HKWMVVM0016"));
+    }
+
+    [TestMethod]
+    public void Diagnostics_RelayCommandCollidingWithExistingProperty_ReportsHKWMVVM0016_AndInvalidCanExecuteDoesNotPoisonName()
+    {
+        const string propertyCollisionSource = """
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using CommunityToolkit.Mvvm.Input;
+
+            namespace SampleApp;
+
+            public partial class PropertyCollisionVm : ObservableObject
+            {
+                public string SaveCommand { get; set; } = string.Empty;
+
+                [RelayCommand]
+                private void Save() { }
+            }
+            """;
+
+        var collisionResult = TestHelper.RunGenerator<MVVMGenerator>(
+            [propertyCollisionSource],
+            AdditionalReferences
+        );
+        collisionResult.AssertHasDiagnostic("HKWMVVM0016", DiagnosticSeverity.Error);
+
+        const string invalidFirstOverloadSource = """
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using CommunityToolkit.Mvvm.Input;
+
+            namespace SampleApp;
+
+            public partial class InvalidFirstOverloadVm : ObservableObject
+            {
+                [RelayCommand(CanExecute = "MissingProp")]
+                private void Execute() { }
+
+                [RelayCommand]
+                private void Execute(int id) { }
+            }
+            """;
+
+        var overloadResult = TestHelper.RunGenerator<MVVMGenerator>(
+            [invalidFirstOverloadSource],
+            AdditionalReferences
+        );
+        overloadResult.AssertHasDiagnostic("HKWMVVM0005", DiagnosticSeverity.Error);
+        overloadResult.AssertNoDiagnostic("HKWMVVM0016");
     }
 }

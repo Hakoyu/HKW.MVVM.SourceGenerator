@@ -7,9 +7,9 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
     <PackageId>HKW.MVVM.SourceGenerator</PackageId>
-    <WeaverDirPath>..\HKW.MVVM.SourceGenerator.Fody\bin\$(Configuration)\</WeaverDirPath>
+    <SkipPackagingDefaultFiles>true</SkipPackagingDefaultFiles>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);IncludeGeneratorAnalyzers</TargetsForTfmSpecificContentInPackage>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);IncludeGeneratorAndWeaverPackageFiles</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
@@ -54,14 +54,39 @@
     <PackageReference Include="FodyPackaging" Version="6.9.3" PrivateAssets="all" />
   </ItemGroup>
 
-  <Target Name="IncludeGeneratorAnalyzers" Condition="'$(TargetFramework)' == 'netstandard2.0'">
-    <PropertyGroup>
-      <GeneratorAssemblyPath>..\HKW.MVVM.SourceGenerator.Generators\bin\$(Configuration)\netstandard2.0\HKW.MVVM.SourceGenerator.Generators.dll</GeneratorAssemblyPath>
-    </PropertyGroup>
+  <Target
+    Name="IncludeGeneratorAndWeaverPackageFiles"
+    Condition="'$(TargetFramework)' == 'netstandard2.0'"
+  >
+    <MSBuild
+      Projects="..\HKW.MVVM.SourceGenerator.Generators\HKW.MVVM.SourceGenerator.Generators.csproj"
+      Targets="GetTargetPath"
+      Properties="Configuration=$(Configuration);TargetFramework=netstandard2.0"
+    >
+      <Output TaskParameter="TargetOutputs" PropertyName="GeneratorAssemblyPath" />
+    </MSBuild>
+
+    <MSBuild
+      Projects="..\HKW.MVVM.SourceGenerator.Fody\HKW.MVVM.SourceGenerator.Fody.csproj"
+      Targets="GetTargetPath"
+      Properties="Configuration=$(Configuration);TargetFramework=netstandard2.0"
+    >
+      <Output TaskParameter="TargetOutputs" PropertyName="WeaverAssemblyPath" />
+    </MSBuild>
 
     <Error
       Text="Generator assembly not found at $(GeneratorAssemblyPath). Ensure HKW.MVVM.SourceGenerator.Generators is built before packing."
       Condition="!Exists('$(GeneratorAssemblyPath)')"
+    />
+
+    <Error
+      Text="Fody weaver assembly not found at $(WeaverAssemblyPath). Ensure HKW.MVVM.SourceGenerator.Fody is built before packing."
+      Condition="!Exists('$(WeaverAssemblyPath)')"
+    />
+
+    <Error
+      Text="Weaver.props not found at $(WeaverPropsFile). Ensure FodyPackaging is restored."
+      Condition="!Exists('$(WeaverPropsFile)')"
     />
 
     <ItemGroup>
@@ -70,6 +95,11 @@
         Include="$(GeneratorAssemblyPath)"
         PackagePath="analyzers/dotnet/cs/HKW.MVVM.SourceGenerator.Generators.dll"
       />
+      <TfmSpecificPackageFile
+        Include="$(WeaverAssemblyPath)"
+        PackagePath="weaver/$(PackageId).dll"
+      />
+      <TfmSpecificPackageFile Include="$(WeaverPropsFile)" PackagePath="build/$(PackageId).props" />
     </ItemGroup>
   </Target>
 </Project>

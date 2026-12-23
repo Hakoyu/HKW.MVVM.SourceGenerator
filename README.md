@@ -30,7 +30,7 @@ Roslyn 源生成器面向 `.NET Standard 2.0`，可由 Visual Studio 的编译�
 ```xml
 <ItemGroup>
   <PackageReference Include="HKW.MVVM" Version="0.2.1" />
-  <PackageReference Include="HKW.MVVM.SourceGenerator" Version="0.2.5" />
+  <PackageReference Include="HKW.MVVM.SourceGenerator" Version="0.3.0" />
   <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" PrivateAssets="all" />
   <PackageReference Include="Fody" Version="6.9.3" PrivateAssets="all" />
 </ItemGroup>
@@ -79,14 +79,21 @@ Roslyn 会为这个类生成一个同名的 `partial` 文件，经 Fody 重编�
 public partial class UserViewModel
 {
     private UserViewModelObservableObjectHelper _userViewModelObservableHelper = default!;
+    private object? _userViewModelObservableHelperSyncRoot = default;
 
     protected UserViewModelObservableObjectHelper UserViewModelObservableHelper =>
-        _userViewModelObservableHelper ??= new UserViewModelObservableObjectHelper(this);
+        Volatile.Read(ref _userViewModelObservableHelper)
+        ?? LazyInitializer.EnsureInitialized(
+            ref _userViewModelObservableHelper!,
+            ref _userViewModelObservableHelperSyncRoot,
+            () => new(this)
+        );
 
     public RelayCommand SaveCommand =>
-        UserViewModelObservableHelper._saveCommand
-        ?? (UserViewModelObservableHelper._saveCommand =
-            new RelayCommand(Save, () => IsNameValid));
+        LazyInitializer.EnsureInitialized(
+            ref UserViewModelObservableHelper._saveCommand!,
+            () => new RelayCommand(Save, () => IsNameValid)
+        );
 
     // 此字段由 Fody 生成, 用户无法使用
     private string $Name = string.Empty;
@@ -120,12 +127,12 @@ public partial class UserViewModel
 
         private void NotifyIsNameValidChanging()
         {
-            _source.OnPropertyChanging("IsNameValid");
+            _source.OnPropertyChanging(MyApp_PropertyChangingArgsCache.IsNameValid);
         }
 
         private void NotifyIsNameValidChanged()
         {
-            _source.OnPropertyChanged("IsNameValid");
+            _source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.IsNameValid);
             _saveCommand?.NotifyCanExecuteChanged();
         }
 
@@ -140,24 +147,26 @@ public partial class UserViewModel
             _source.OnNameChanging(oldValue, newValue, ref cancel);
             if (cancel)
             {
-                _source.OnPropertyChanged("Name");
+                _source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.Name);
                 return;
             }
 
-            _source.OnPropertyChanging("Name");
+            _source.OnPropertyChanging(MyApp_PropertyChangingArgsCache.Name);
             NotifyIsNameValidChanging();
             backingField = newValue;
             _source.OnNameChanged(oldValue, newValue);
-            _source.OnPropertyChanged("Name");
+            _source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.Name);
             NotifyIsNameValidChanged();
         }
     }
 }
 ```
 
+> 注：生成器会同时为当前程序集生成 `internal static class <AssemblyName>_PropertyChangingArgsCache` 与 `<AssemblyName>_PropertyChangedArgsCache`，静态复用全部 `PropertyChangingEventArgs` / `PropertyChangedEventArgs` 实例以避免重复堆分配。
+
 ## 属性变更通知
 
-`[ObservableProperty]` 应用于自动实现属性（必须同时具有 `get` 与 `set`）。对于下面的输入：
+`[ObservableProperty]` 应用于自动实现属性（必须同时具有 `get` 与非 `init` 的 `set`，且原后备字段上的 `[field: ...]` 自定义特性与 `[field: NonSerialized]` 标志会在 Fody 编织时自动迁移至新后备字段）。对于下面的输入：
 
 ```csharp
 [ObservableProperty]
@@ -178,14 +187,14 @@ public void SetPropertyAge(ref int backingField, int newValue)
     if (cancel)
     {
         // 取消赋值时触发一次 OnPropertyChanged, 通知 UI 双向绑定回滚显示旧值
-        _source.OnPropertyChanged("Age");
+        _source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.Age);
         return;
     }
 
-    _source.OnPropertyChanging("Age");
+    _source.OnPropertyChanging(MyApp_PropertyChangingArgsCache.Age);
     backingField = newValue;
     _source.OnAgeChanged(oldValue, newValue);
-    _source.OnPropertyChanged("Age");
+    _source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.Age);
 }
 
 partial void OnAgeChanging(int oldValue, int newValue, ref bool cancel);
@@ -213,7 +222,7 @@ public int Age
 
 ### 依赖属性通知
 
-`[NotifyPropertyChangeFrom]` 应用于只读属性，并通过参数指定依赖属性。下面的输入：
+`[NotifyPropertyChangeFrom]` 应用于只读属性，并通过参数指定依赖属性（多级或菱形依赖会按拓扑顺序去重执行，确保每个受影响属性在单次赋值中仅通知一次且始终读取最新缓存值）。下面的输入：
 
 ```csharp
 [NotifyPropertyChangeFrom(nameof(FirstName), nameof(LastName))]
@@ -225,12 +234,12 @@ public string FullName => $"{FirstName} {LastName}";
 ```csharp
 private void NotifyFullNameChanging()
 {
-    _source.OnPropertyChanging("FullName");
+    _source.OnPropertyChanging(MyApp_PropertyChangingArgsCache.FullName);
 }
 
 private void NotifyFullNameChanged()
 {
-    _source.OnPropertyChanged("FullName");
+    _source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.FullName);
 }
 ```
 
@@ -238,17 +247,17 @@ private void NotifyFullNameChanged()
 
 ```csharp
 // SetPropertyFirstName
-_source.OnPropertyChanging("FirstName");
+_source.OnPropertyChanging(MyApp_PropertyChangingArgsCache.FirstName);
 NotifyFullNameChanging();
 backingField = newValue;
-_source.OnPropertyChanged("FirstName");
+_source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.FirstName);
 NotifyFullNameChanged();
 ...
 // SetPropertyLastName
-_source.OnPropertyChanging("LastName");
+_source.OnPropertyChanging(MyApp_PropertyChangingArgsCache.LastName);
 NotifyFullNameChanging();
 backingField = newValue;
-_source.OnPropertyChanged("LastName");
+_source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.LastName);
 NotifyFullNameChanged();
 ```
 
@@ -280,7 +289,7 @@ public bool _isNameValidCache = default!;
 private void NotifyIsNameValidChanged()
 {
     _isNameValidCache = _source.GetIsNameValid();
-    _source.OnPropertyChanged("IsNameValid");
+    _source.OnPropertyChanged(MyApp_PropertyChangedArgsCache.IsNameValid);
 }
 
 public UserViewModelObservableObjectHelper(UserViewModel source)
@@ -319,9 +328,10 @@ private void Select(int value)
 ```csharp
 public RelayCommand<int> _selectCommand = default!;
 
-public RelayCommand<int> SelectCommand => UserViewModelObservableHelper._selectCommand
-    ?? (UserViewModelObservableHelper._selectCommand =
-        new RelayCommand<int>(x => Select(x)));
+public RelayCommand<int> SelectCommand => LazyInitializer.EnsureInitialized(
+    ref UserViewModelObservableHelper._selectCommand!,
+    () => new RelayCommand<int>(x => Select(x))
+);
 ```
 
 无参数命令带 `CanExecute` 时：
@@ -340,9 +350,10 @@ private async Task RefreshAsync()
 ```csharp
 public AsyncRelayCommand _refreshCommand = default!;
 
-public AsyncRelayCommand RefreshCommand => UserViewModelObservableHelper._refreshCommand
-    ?? (UserViewModelObservableHelper._refreshCommand =
-        new AsyncRelayCommand(RefreshAsync, () => CanRefresh));
+public AsyncRelayCommand RefreshCommand => LazyInitializer.EnsureInitialized(
+    ref UserViewModelObservableHelper._refreshCommand!,
+    () => new AsyncRelayCommand(RefreshAsync, () => CanRefresh)
+);
 ```
 
 ## 响应式计算属性
@@ -518,7 +529,7 @@ private void RegisterMVVM<TViewModel, TCache>()
 
 - Transient 每次解析创建，并由创建它的根容器或 scope 追踪释放；
 - Scoped 在每个 scope 内只创建一次，从根容器直接解析时归根作用域；
-- Singleton 和 LazySingleton 都在首次解析时线程安全地创建一次，工厂返回的 `null` 也会被缓存；
+- Singleton 和 LazySingleton 语义等价，均对应 `AddSingleton(factory)`，在容器首次解析该服务时线程安全地延迟创建一次（不会在 `BuildServiceProvider()` 时预热实例化），工厂返回的 `null` 也会被缓存；
 - 同一服务类型有多个实现时，单项解析返回最后一个注册，`IEnumerable<T>` 按声明顺序返回全部；显式注册的 `IEnumerable<T>` 优先，任意未注册的闭合 `IEnumerable<T>` 返回空数组；
 - Provider 内置提供 `IServiceProvider`、`IServiceScopeFactory` 和 `IServiceProviderIsService`；
 - Provider/scope 按创建逆序释放并按引用去重；同时实现 `IDisposable` 与 `IAsyncDisposable`，调用 `DisposeAsync()` 时优先异步释放；释放失败时仍会继续处理剩余服务并汇总多个异常；
@@ -556,7 +567,8 @@ public sealed class Greeter
 ```
 
 - 只扫描实现类型及其在**当前程序集**内声明的基类；引用其他程序集的基类会被忽略。
-- 属性必须具有 `public`、`internal` 或 `protected internal` 的 setter（含 `init`），且该服务的整个注册都会被跳过。
+- 属性必须具有 `public`、`internal` 或 `protected internal` 的 setter（含 `init`），否则报告 `HKWDI002` 并跳过该服务的整个注册。
+- 派生类 `override` 基类已标注 `[DIProperty]` 的虚属性时，仅在对象初始化器中赋值一次；派生类使用 `new` 隐藏基类已标注 `[DIProperty]` 的普通可写属性时，基类属性会在对象构建后通过基类强转赋值（若被隐藏的基类属性为 `init` 访问器，则报告 `HKWDI002`）。
 - 不支持静态属性和索引器。
 
 ### 方法注入
@@ -575,10 +587,10 @@ public sealed class Greeter
 ```
 
 - 只扫描实现类型及其在**当前程序集**内声明的基类，按基类到派生类的顺序收集。
-- 方法必须是非静态、非泛型、返回 `void`、可访问性不低于 `internal`，且参数不能包含 `ref`、`out` 或 `in`，否则报告 `DI012` 并跳过该服务的注册。
+- 方法必须是非静态、非泛型、返回 `void`、可访问性不低于 `internal`，且参数不能包含 `ref`、`out` 或 `in`，否则报告 `HKWDI012` 并跳过该服务的注册。
 - 同一个类型可以标记多个方法，默认按声明顺序执行；使用 `[DIMethod(Order = -1)]` 或 `[DIMethod(-1)]` 指定执行顺序，`Order` 越小越先执行，相同时基类先于派生类。
 - 派生类重写已标记的虚方法时，同一虚方法槽位只调用一次；若重写方法再次标注 `[DIMethod]`，则以新的 `Order` 参与排序。
-- 方法参数同样参与编译期循环依赖（`DI010`）、Singleton 捕获 Scoped 服务（`DI011`）检测，以及轻量 Provider 的 `ValidateOnBuild` 静态验证。
+- 方法参数同样参与编译期循环依赖（`HKWDI010`）、Singleton 捕获 Scoped 服务（`HKWDI011`）检测，以及轻量 Provider 的 `ValidateOnBuild` 静态验证。
 
 ### 参数解析
 
@@ -597,9 +609,9 @@ public sealed class Greeter
 MVVM：
 
 - 目标类必须继承 `CommunityToolkit.Mvvm.ComponentModel.ObservableObject`，并声明为 `partial`（若为嵌套类，其外层容器类型也须为 `partial`）。
-- `[ObservableProperty]` 只能用于自动实现属性（同时具备无自定义方法体的 `get` 与 `set`）。
+- `[ObservableProperty]` 只能用于自动实现属性（同时具备无自定义方法体的 `get` 与非 `init` 的 `set`）。
 - `[NotifyPropertyChangeFrom]` 和 `[ObservableAsProperty]` 只能用于只读属性，且 `[NotifyPropertyChangeFrom]` 不能形成循环通知依赖。
-- `[RelayCommand]` 标注的方法最多只能有一个参数；`CanExecute` 需指向当前类或基类中的可观察属性。
+- `[RelayCommand]` 标注的方法返回类型只能是 `void` 或非泛型 `Task`，最多只能有一个参数，方法名若以 `Async` 结尾会自动剥离 `Async` 后缀再拼接 `Command`（且同一类内生成的命令属性名不能重复）；`CanExecute` 需指向当前类或基类中的可观察属性。
 - 使用 `[ObservableAsProperty]` 时需要引用 `HKW.MVVM`，且属性表达式必须包含 `.ToProperty(...)` 并以 `.Value` 或 `.Value!` 结束。
 - 必须移除 `CommunityToolkit.Mvvm` 自带的源生成器，否则可能产生重复成员或编译冲突。
 

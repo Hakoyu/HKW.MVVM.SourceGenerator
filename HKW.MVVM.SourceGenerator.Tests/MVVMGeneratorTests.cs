@@ -154,25 +154,25 @@ public sealed class MVVMGeneratorTests
         var selectChangedCount = 0;
         var asyncChangedCount = 0;
         model.SelectWithCanExecuteCommand.CanExecuteChanged += (_, _) => selectChangedCount++;
-        model.LoadAsyncCommand.CanExecuteChanged += (_, _) => asyncChangedCount++;
+        model.LoadCommand.CanExecuteChanged += (_, _) => asyncChangedCount++;
 
         Assert.IsFalse(model.SelectWithCanExecuteCommand.CanExecute(7));
-        Assert.IsFalse(model.LoadAsyncCommand.CanExecute(null));
+        Assert.IsFalse(model.LoadCommand.CanExecute(null));
 
         model.Name = "Alice";
 
         Assert.IsTrue(model.SelectWithCanExecuteCommand.CanExecute(7));
-        Assert.IsTrue(model.LoadAsyncCommand.CanExecute(null));
+        Assert.IsTrue(model.LoadCommand.CanExecute(null));
         Assert.AreEqual(1, selectChangedCount);
         Assert.AreEqual(1, asyncChangedCount);
 
         model.SelectWithCanExecuteCommand.Execute(7);
         Assert.AreEqual(7, model.SelectedValue);
 
-        await model.LoadAsyncCommand.ExecuteAsync(null);
+        await model.LoadCommand.ExecuteAsync(null);
         Assert.AreEqual(1, model.AsyncLoadCount);
 
-        await model.LoadWithArgAsyncCommand.ExecuteAsync("hello");
+        await model.LoadWithArgCommand.ExecuteAsync("hello");
         Assert.AreEqual("hello", model.LastAsyncArg);
     }
 
@@ -217,17 +217,28 @@ public sealed class MVVMGeneratorTests
         var model = new DerivedObservingBaseModel();
         var changes = new List<string?>();
         var canExecuteChanged = 0;
+        var directChangedA = 0;
+        var directChangedB = 0;
         model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
         model.RunOnBaseCommand.CanExecuteChanged += (_, _) => canExecuteChanged++;
+        model.DirectBaseActionACommand.CanExecuteChanged += (_, _) => directChangedA++;
+        model.DirectBaseActionBCommand.CanExecuteChanged += (_, _) => directChangedB++;
 
         Assert.IsFalse(model.HasBaseTitle);
         Assert.IsFalse(model.RunOnBaseCommand.CanExecute(null));
+        Assert.IsFalse(model.DirectBaseActionACommand.CanExecute(null));
+        Assert.IsFalse(model.DirectBaseActionBCommand.CanExecute(null));
 
         model.BaseTitle = "Hello";
+        model.BaseFlag = true;
 
         Assert.IsTrue(model.HasBaseTitle);
         Assert.IsTrue(model.RunOnBaseCommand.CanExecute(null));
+        Assert.IsTrue(model.DirectBaseActionACommand.CanExecute(null));
+        Assert.IsTrue(model.DirectBaseActionBCommand.CanExecute(null));
         Assert.AreEqual(1, canExecuteChanged);
+        Assert.AreEqual(1, directChangedA);
+        Assert.AreEqual(1, directChangedB);
         CollectionAssert.Contains(changes, nameof(DerivedObservingBaseModel.HasBaseTitle));
     }
 
@@ -388,6 +399,89 @@ public sealed class MVVMGeneratorTests
         Assert.AreEqual("ALICE", model.UpperName);
         CollectionAssert.Contains(changes, nameof(TestModel.UpperName));
     }
+
+    [TestMethod]
+    public void NotifyPropertyChangeFrom_DiamondCachedDependency_UpdatesInTopologicalOrderOnce()
+    {
+        var model = new DiamondCachedViewModel();
+        Assert.AreEqual(1, model.A);
+        Assert.AreEqual(10, model.B);
+        Assert.AreEqual(11, model.C);
+
+        var changingEvents = new List<string?>();
+        var changedSnapshots = new List<(string? Property, int ObservedC)>();
+        model.PropertyChanging += (_, e) => changingEvents.Add(e.PropertyName);
+        model.PropertyChanged += (_, e) => changedSnapshots.Add((e.PropertyName, model.C));
+
+        model.A = 2;
+
+        Assert.AreEqual(20, model.B);
+        Assert.AreEqual(22, model.C);
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                nameof(DiamondCachedViewModel.A),
+                nameof(DiamondCachedViewModel.B),
+                nameof(DiamondCachedViewModel.C),
+            },
+            changingEvents
+        );
+        Assert.HasCount(3, changedSnapshots);
+        Assert.AreEqual((nameof(DiamondCachedViewModel.A), 11), changedSnapshots[0]);
+        Assert.AreEqual((nameof(DiamondCachedViewModel.B), 11), changedSnapshots[1]);
+        Assert.AreEqual((nameof(DiamondCachedViewModel.C), 22), changedSnapshots[2]);
+    }
+
+    [TestMethod]
+    public void ObservableProperty_BackingFieldAttributesAndNotSerializedFlag_ArePreservedByFody()
+    {
+        var field = typeof(FieldAttributeTestModel).GetField(
+            "$SecretToken",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        );
+        Assert.IsNotNull(field);
+#pragma warning disable SYSLIB0050
+        Assert.IsTrue(
+            (field.Attributes & FieldAttributes.NotSerialized) != 0,
+            "Expected FieldAttributes.NotSerialized to be migrated to $SecretToken."
+        );
+#pragma warning restore SYSLIB0050
+
+        var marker = field.GetCustomAttribute<CustomFieldMarkerAttribute>();
+        Assert.IsNotNull(marker);
+        Assert.AreEqual("token-tag", marker.Tag);
+        Assert.AreEqual(7, marker.Priority);
+        Assert.AreEqual(typeof(IDisposable), marker.ExternalType);
+    }
+
+    [TestMethod]
+    public void ObservableHelper_ConcurrentFirstAccess_InitializesHelperAndCacheOnce()
+    {
+        var model = new ConcurrentInitViewModel();
+        const int threadCount = 16;
+        using var startGate = new ManualResetEventSlim(false);
+        var values = new int[threadCount];
+        var commands = new IRelayCommand[threadCount];
+
+        var tasks = Enumerable
+            .Range(0, threadCount)
+            .Select(index =>
+                Task.Run(() =>
+                {
+                    startGate.Wait();
+                    values[index] = model.ComputedValue;
+                    commands[index] = model.PingCommand;
+                })
+            )
+            .ToArray();
+
+        startGate.Set();
+        Task.WaitAll(tasks);
+
+        Assert.AreEqual(1, model.ComputeInvocationCount);
+        Assert.IsTrue(values.All(static value => value == 42));
+        Assert.IsTrue(commands.All(cmd => ReferenceEquals(cmd, commands[0])));
+    }
 }
 
 public partial class DerivedTestModel : AbstractViewModel
@@ -517,6 +611,9 @@ public partial class BaseObservableViewModel : ObservableObject
     [ObservableProperty]
     public string BaseTitle { get; set; } = string.Empty;
 
+    [ObservableProperty]
+    public bool BaseFlag { get; set; }
+
     public void RaiseAllChanged() => OnPropertyChanged(string.Empty);
 }
 
@@ -527,6 +624,12 @@ public partial class DerivedObservingBaseModel : BaseObservableViewModel
 
     [RelayCommand(CanExecute = nameof(HasBaseTitle))]
     private void RunOnBase() { }
+
+    [RelayCommand(CanExecute = nameof(BaseFlag))]
+    private void DirectBaseActionA() { }
+
+    [RelayCommand(CanExecute = nameof(BaseFlag))]
+    private void DirectBaseActionB() { }
 }
 
 public partial class OuterContainer
@@ -554,4 +657,58 @@ public partial class GenericOuterContainer<T>
 public partial class PlainNonWovenObservableObject : ObservableObject
 {
     public int RawValue { get; set; }
+}
+
+// 故意将依赖下游的 C 声明在中间节点 B 之前, 验证菱形依赖拓扑排序与去重
+public partial class DiamondCachedViewModel : ObservableObject
+{
+    [ObservableProperty]
+    public int A { get; set; } = 1;
+
+    [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(A), nameof(B))]
+    public int C => A + B;
+
+    [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(A))]
+    public int B => A * 10;
+}
+
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class CustomFieldMarkerAttribute(string tag) : Attribute
+{
+    public string Tag { get; } = tag;
+    public int Priority { get; set; }
+    public Type? ExternalType { get; set; }
+}
+
+public partial class FieldAttributeTestModel : ObservableObject
+{
+#pragma warning disable SYSLIB0050
+    [ObservableProperty]
+    [field: NonSerialized]
+    [field: CustomFieldMarker("token-tag", Priority = 7, ExternalType = typeof(IDisposable))]
+    public string SecretToken { get; set; } = string.Empty;
+#pragma warning restore SYSLIB0050
+}
+
+public partial class ConcurrentInitViewModel : ObservableObject
+{
+    private int _computeInvocationCount;
+
+    public int ComputeInvocationCount => Volatile.Read(ref _computeInvocationCount);
+
+    [ObservableProperty]
+    public int Seed { get; set; } = 21;
+
+    private int ComputeSlow()
+    {
+        Interlocked.Increment(ref _computeInvocationCount);
+        Thread.Sleep(20);
+        return Seed * 2;
+    }
+
+    [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(Seed))]
+    public int ComputedValue => ComputeSlow();
+
+    [RelayCommand]
+    private void Ping() { }
 }

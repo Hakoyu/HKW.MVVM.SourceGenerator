@@ -2,6 +2,7 @@
 using System.Linq;
 using HKW.SourceGeneratorUtils;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace HKW.MVVM.SourceGenerator;
@@ -22,7 +23,6 @@ internal sealed class ClassInfo
         ClassSymbol = classSymbol;
         Name = classSymbol.Name;
         Namespace = classSymbol.GetNamespaceOrNull();
-        Usings = string.Join("\n", classSymbol.GetAllUsings());
 
         // 分析当前类声明的所有成员
         foreach (var member in classSymbol.GetMembers())
@@ -66,24 +66,7 @@ internal sealed class ClassInfo
         HelperPropertyName = Name + "ObservableHelper";
         HelperObjectName = Name + "ObservableObjectHelper";
         HelperFieldName = "_" + HelperPropertyName.FirstLetterToLower();
-        Members.Add(
-            MVVMGeneratedMemberModel.CreateField(
-                HelperObjectName,
-                HelperFieldName,
-                defaultValue: "default!"
-            )
-        );
-        Members.Add(
-            MVVMGeneratedMemberModel.CreateProperty(
-                HelperObjectName,
-                HelperPropertyName,
-                $"=> {HelperFieldName} ?? ({HelperFieldName} = new(this));",
-                accessibility: classSymbol.IsSealed
-                    ? Accessibility.Private
-                    : Accessibility.Protected,
-                isNew: hasSameNameBaseType
-            )
-        );
+        HelperSyncRootName = HelperFieldName + "SyncRoot";
         HasSameNameBaseType = hasSameNameBaseType;
     }
 
@@ -97,11 +80,17 @@ internal sealed class ClassInfo
     public Dictionary<string, IPropertySymbol> PropertyByName { get; } = [];
     public Dictionary<string, IPropertySymbol> AllPropertyByName { get; } = [];
     public HashSet<string> NotifiedPropertyNames { get; } = new(StringComparer.Ordinal);
-    public string Usings { get; }
+    public HashSet<string> GeneratedCommandPropertyNames { get; } = new(StringComparer.Ordinal);
+    public List<string> ComputedPropertyTopologicalOrder { get; private set; } = [];
+    private readonly Dictionary<string, int> _computedMethodRankByAction = new(
+        StringComparer.Ordinal
+    );
+    public List<SyntaxTree> ExpressionSourceTrees { get; } = [];
     public ClassDeclarationSyntax DeclarationSyntax { get; }
     public INamedTypeSymbol ClassSymbol { get; }
 
     public string HelperFieldName { get; }
+    public string HelperSyncRootName { get; }
     public string HelperPropertyName { get; }
     public string HelperObjectName { get; }
 
@@ -180,12 +169,35 @@ internal sealed class ClassInfo
         Diagnostics.Add(DiagnosticInfo.Create(descriptor, location, messageArgs));
     }
 
+    public void SetComputedPropertyTopologicalOrder(List<string> orderedPropertyNames)
+    {
+        ComputedPropertyTopologicalOrder = orderedPropertyNames;
+        _computedMethodRankByAction.Clear();
+        for (var i = 0; i < orderedPropertyNames.Count; i++)
+        {
+            var name = orderedPropertyNames[i];
+            _computedMethodRankByAction[$"Notify{name}Changing();"] = i;
+            _computedMethodRankByAction[$"Notify{name}Changed();"] = i;
+        }
+    }
+
+    public void TrackExpressionProperty(IPropertySymbol property)
+    {
+        foreach (var syntaxRef in property.DeclaringSyntaxReferences)
+        {
+            if (ExpressionSourceTrees.Contains(syntaxRef.SyntaxTree) is false)
+                ExpressionSourceTrees.Add(syntaxRef.SyntaxTree);
+        }
+    }
+
     /// <summary>
     /// 构建不含 Roslyn 符号的不可变值模型
     /// </summary>
     public MVVMClassModel ToModel()
     {
+        EmitHelperAccessors();
         EmitBasePropertyOverrides();
+        var (compilationUnitUsings, namespaceUsings) = CollectScopedUsings();
         var changingArgs = ChangingArgNames
             .OrderBy(static x => x, StringComparer.Ordinal)
             .ToArray();
@@ -199,8 +211,11 @@ internal sealed class ClassInfo
             Accessibility: ClassSymbol.DeclaredAccessibility,
             IsAbstract: ClassSymbol.IsAbstract,
             HasSameNameBaseType: HasSameNameBaseType,
-            Usings: Usings,
+            CompilationUnitUsings: compilationUnitUsings,
+            NamespaceUsings: namespaceUsings,
             ConstraintClauses: ClassSymbol.GetAllConstraintClauses(),
+            HelperFieldName: HelperFieldName,
+            HelperSyncRootName: HelperSyncRootName,
             HelperObjectName: HelperObjectName,
             ShouldEmitSource: true,
             Members: new EquatableArray<MVVMGeneratedMemberModel>(Members),
@@ -210,6 +225,139 @@ internal sealed class ClassInfo
             ChangedArgNames: new EquatableArray<string>(changedArgs),
             Diagnostics: new EquatableArray<DiagnosticInfo>(Diagnostics)
         );
+    }
+
+    private void EmitHelperAccessors()
+    {
+        var helperGetExpression =
+            InitializeMembers.Count == 0
+                ? $"=> global::System.Threading.Volatile.Read(ref {HelperFieldName}) ?? global::System.Threading.LazyInitializer.EnsureInitialized(ref {HelperFieldName}!, ref {HelperSyncRootName}, () => new(this));"
+                : $"=> global::System.Threading.Volatile.Read(ref {HelperFieldName}) ?? {HelperObjectName}.GetOrCreate(this);";
+
+        var headerMembers = new List<MVVMGeneratedMemberModel>
+        {
+            MVVMGeneratedMemberModel.CreateField(
+                HelperObjectName,
+                HelperFieldName,
+                defaultValue: "default!"
+            ),
+            MVVMGeneratedMemberModel.CreateField(
+                "object?",
+                HelperSyncRootName,
+                defaultValue: "default"
+            ),
+        };
+        if (InitializeMembers.Count > 0)
+        {
+            headerMembers.Add(
+                MVVMGeneratedMemberModel.CreateField(
+                    $"{HelperObjectName}?",
+                    HelperFieldName + "Initializing",
+                    defaultValue: "default"
+                )
+            );
+        }
+        headerMembers.Add(
+            MVVMGeneratedMemberModel.CreateProperty(
+                HelperObjectName,
+                HelperPropertyName,
+                helperGetExpression,
+                accessibility: ClassSymbol.IsSealed
+                    ? Accessibility.Private
+                    : Accessibility.Protected,
+                isNew: HasSameNameBaseType
+            )
+        );
+        Members.InsertRange(0, headerMembers);
+    }
+
+    private (string CompilationUnitUsings, string NamespaceUsings) CollectScopedUsings()
+    {
+        if (ExpressionSourceTrees.Count == 0)
+            return (string.Empty, string.Empty);
+
+        var preferredTrees = new HashSet<SyntaxTree>(ExpressionSourceTrees);
+        var orderedDeclarations = new List<ClassDeclarationSyntax>();
+        var fallbackDeclarations = new List<ClassDeclarationSyntax>();
+
+        foreach (var syntaxRef in ClassSymbol.DeclaringSyntaxReferences)
+        {
+            if (syntaxRef.GetSyntax() is not ClassDeclarationSyntax classDecl)
+                continue;
+            if (preferredTrees.Contains(syntaxRef.SyntaxTree))
+                orderedDeclarations.Add(classDecl);
+            else
+                fallbackDeclarations.Add(classDecl);
+        }
+        orderedDeclarations.AddRange(fallbackDeclarations);
+
+        var topUsings = new List<string>();
+        var seenTopUsings = new HashSet<string>(StringComparer.Ordinal);
+        var topAliases = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        var nsUsings = new List<string>();
+        var seenNsUsings = new HashSet<string>(StringComparer.Ordinal);
+        var nsAliases = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        var visitedCompilationUnits = new HashSet<SyntaxNode>();
+        var visitedNamespaces = new HashSet<SyntaxNode>();
+
+        foreach (var classDecl in orderedDeclarations)
+        {
+            var nsChain = new List<BaseNamespaceDeclarationSyntax>();
+            CompilationUnitSyntax? compilationUnit = null;
+            for (var current = classDecl.Parent; current is not null; current = current.Parent)
+            {
+                if (current is BaseNamespaceDeclarationSyntax nsDecl)
+                    nsChain.Add(nsDecl);
+                else if (current is CompilationUnitSyntax cu)
+                    compilationUnit = cu;
+            }
+
+            if (compilationUnit is not null && visitedCompilationUnits.Add(compilationUnit))
+                AppendUsings(compilationUnit.Usings, topUsings, seenTopUsings, topAliases);
+
+            nsChain.Reverse();
+            foreach (var nsDecl in nsChain)
+            {
+                if (visitedNamespaces.Add(nsDecl))
+                    AppendUsings(nsDecl.Usings, nsUsings, seenNsUsings, nsAliases);
+            }
+        }
+
+        return (string.Join("\n", topUsings), string.Join("\n", nsUsings));
+    }
+
+    private static void AppendUsings(
+        SyntaxList<UsingDirectiveSyntax> directives,
+        List<string> target,
+        HashSet<string> seenDirectives,
+        Dictionary<string, string> seenAliases
+    )
+    {
+        foreach (var directive in directives)
+        {
+            // global using 已在整个编译生效, 重复写入局部生成文件会导致 CS8915 编译错误
+            if (directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))
+                continue;
+
+            var normalized = directive.WithoutTrivia().NormalizeWhitespace().ToFullString();
+            if (directive.Alias is not null)
+            {
+                var aliasName = directive.Alias.Name.Identifier.ValueText;
+                if (seenAliases.TryGetValue(aliasName, out var existing))
+                {
+                    if (string.Equals(existing, normalized, StringComparison.Ordinal))
+                        continue;
+                    // 优先保留表达式所在语法树的同名别名, 忽略其他分部文件中的冲突别名防止 CS0153
+                    continue;
+                }
+                seenAliases.Add(aliasName, normalized);
+            }
+
+            if (seenDirectives.Add(normalized))
+                target.Add(normalized);
+        }
     }
 
     private void EmitBasePropertyOverrides()
@@ -319,38 +467,65 @@ internal sealed class ClassInfo
     )
     {
         var contents = new List<string> { baseCall, "switch (e.PropertyName)", "{" };
-        var allActions = new List<string>();
-        var seenAllActions = new HashSet<string>(StringComparer.Ordinal);
+        var allRawActions = new List<(string Action, int OrderIndex)>();
+        var seenRawActions = new HashSet<string>(StringComparer.Ordinal);
         foreach (
             var pair in actionsByBaseProperty.OrderBy(static p => p.Key, StringComparer.Ordinal)
         )
         {
             contents.Add($"    case \"{pair.Key}\":");
+            contents.Add("    {");
             foreach (var action in pair.Value)
             {
                 var invocation = FormatHelperInvocation(action);
                 contents.Add($"        {invocation}");
-                if (seenAllActions.Add(invocation))
-                    allActions.Add(invocation);
+                if (seenRawActions.Add(action))
+                    allRawActions.Add((action, allRawActions.Count));
             }
             contents.Add("        break;");
+            contents.Add("    }");
         }
 
-        // 遵循 WPF/MVVM 约定: PropertyName 为 null 或空字符串表示对象所有属性已变更
+        // 遵循 WPF/MVVM 约定: PropertyName 为 null 或空字符串表示对象所有属性已变更, 计算属性按全局拓扑序执行
+        var sortedBroadcastActions = allRawActions
+            .OrderBy(item =>
+                _computedMethodRankByAction.TryGetValue(item.Action, out var rank)
+                    ? rank
+                    : int.MaxValue
+            )
+            .ThenBy(item => item.OrderIndex)
+            .Select(item => FormatHelperInvocation(item.Action));
+
         contents.Add("    case null:");
         contents.Add("    case \"\":");
-        foreach (var invocation in allActions)
+        contents.Add("    {");
+        foreach (var invocation in sortedBroadcastActions)
             contents.Add($"        {invocation}");
         contents.Add("        break;");
+        contents.Add("    }");
         contents.Add("}");
         return contents;
     }
 
     private string FormatHelperInvocation(string action)
     {
-        // 命令通知字段为懒加载, 通过后备字段空条件调用避免在命令从未访问时提前实例化 Helper
-        if (action.StartsWith("_", StringComparison.Ordinal))
-            return $"{HelperFieldName}?.{action}";
+        // 命令通知字段为懒加载, 通过原子读取后备字段避免在命令从未访问时提前实例化 Helper
+        if (
+            action.StartsWith(
+                "global::System.Threading.Volatile.Read(ref _",
+                StringComparison.Ordinal
+            )
+        )
+        {
+            var innerField = action.Substring("global::System.Threading.Volatile.Read(ref ".Length);
+            var closeIndex = innerField.IndexOf(')');
+            if (closeIndex > 0)
+            {
+                var fieldName = innerField.Substring(0, closeIndex);
+                var tail = innerField.Substring(closeIndex + 1);
+                return $"if (global::System.Threading.Volatile.Read(ref {HelperFieldName}) is {{ }} __helper_{fieldName}) global::System.Threading.Volatile.Read(ref __helper_{fieldName}.{fieldName}){tail}";
+            }
+        }
         return $"{HelperPropertyName}.{action}";
     }
 }

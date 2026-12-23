@@ -5,59 +5,51 @@
 /// <para>
 /// 示例1:
 /// <code><![CDATA[
-/// [NotifyPropertyChangeFrom(nameof(Name)]
+/// [NotifyPropertyChangeFrom(nameof(Name))]
 /// public bool IsValidName => string.IsNullOrWhiteSpace(Name) is false;
 /// ]]></code>
 /// 生成代码:
 /// <code><![CDATA[
-/// private void SetPropertyName(ref string backingField, string newValue)
+/// public void SetPropertyName(ref string backingField, string newValue)
 /// {
 ///     ...
-///     OnPropertyChanging("IsValidName");
-///     // backingField = newValue
+///     NotifyIsValidNameChanging();
+///     backingField = newValue;
 ///     ...
-///     OnPropertyChanged("IsValidName");
+///     NotifyIsValidNameChanged();
 /// }
 /// ]]></code>
 /// </para>
 /// <para>
 /// 示例2:
 /// <code><![CDATA[
-/// [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(Name)]
+/// [NotifyPropertyChangeFrom(NotifyPropertyChangeFromCacheMode.Enable, nameof(Name))]
 /// public bool IsValidName => string.IsNullOrWhiteSpace(Name) is false;
 /// ]]></code>
 /// 生成代码:
 /// <code><![CDATA[
-/// private bool _isValidName;
-/// [NotifyPropertyChangeFrom(nameof(Name)]
-/// public bool IsValidName => _isValidName;
-///
-/// private bool GetIsValidName()
+/// // 外层类生成计算方法, Fody 将 IsValidName getter 重写为读取 Helper._isValidNameCache
+/// bool GetIsValidName()
 /// {
 ///     return string.IsNullOrWhiteSpace(Name) is false;
 /// }
-/// protected void NotifyIsValidNameChanging()
+///
+/// // 嵌套 ObservableObjectHelper 内生成
+/// public bool _isValidNameCache = default!;
+/// void NotifyIsValidNameChanging()
 /// {
-///     OnPropertyChanging("IsValidName");
+///     _source.OnPropertyChanging(PropertyChangingArgsCache.IsValidName);
 /// }
-/// protected void NotifyIsValidNameChanged()
+/// void NotifyIsValidNameChanged()
 /// {
-///     _isValidName = GetIsValidName();
-///     OnPropertyChanged("IsValidName");
-/// }
-/// private void SetPropertyName(ref string backingField, string newValue)
-/// {
-///     ...
-///     NotifyIsValidNameChanging();
-///     // backingField = newValue
-///     ...
-///     NotifyIsValidNameChanged();
+///     _isValidNameCache = _source.GetIsValidName();
+///     _source.OnPropertyChanged(PropertyChangedArgsCache.IsValidName);
 /// }
 /// ]]></code>
 /// </para>
 /// </summary>
 /// <remarks>
-/// <see cref="CacheMode"/> 启用时会生成一个字段来提高性能
+/// <see cref="CacheMode"/> 启用时会在嵌套 Helper 中生成缓存字段以提高读取性能
 /// </remarks>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed partial class NotifyPropertyChangeFromAttribute : Attribute
@@ -111,7 +103,7 @@ public enum NotifyPropertyChangeFromCacheMode
     Enable,
 
     /// <summary>
-    /// 首次关联属性变更时才计算并缓存。
+    /// 首次关联属性变更时才计算并缓存
     /// </summary>
     OnFirstChange,
 }

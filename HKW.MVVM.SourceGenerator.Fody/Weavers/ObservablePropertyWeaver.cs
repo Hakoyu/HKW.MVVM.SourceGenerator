@@ -36,11 +36,11 @@ internal class ObservablePropertyWeaver
         if (property.IsDefined(_context.ObservablePropertyAttribute) is false)
             return;
 
-        // 如果没有 SetMethod
-        if (property.SetMethod is null)
+        // 如果没有 SetMethod 或为 init 访问器
+        if (property.SetMethod is null || IsInitOnlySetter(property.SetMethod))
         {
             _context.Logger.LogError(
-                $"Property {property.DeclaringType.FullName}.{property.Name} has no setter, therefore it is not possible for the property to change, and thus should not be marked with [ObservableProperty]"
+                $"Property {property.DeclaringType.FullName}.{property.Name} has no mutable setter (missing or init-only), therefore it should not be marked with [ObservableProperty]"
             );
             return;
         }
@@ -90,12 +90,17 @@ internal class ObservablePropertyWeaver
             return;
         }
 
-        // 生成一个新字段, 命名为 $PropertyName
+        // 生成一个新字段, 命名为 $PropertyName, 并保留旧后备字段上的序列化等元数据标志及用户自定义 [field: ...] 特性
+        var fieldAttributes = FieldAttributes.Private;
+        if ((oldFieldDefinition.Attributes & FieldAttributes.NotSerialized) != 0)
+            fieldAttributes |= FieldAttributes.NotSerialized;
+
         var field = new FieldDefinition(
             "$" + property.Name,
-            FieldAttributes.Private,
+            fieldAttributes,
             property.PropertyType
         );
+        MigrateCustomFieldAttributes(oldFieldDefinition, field);
         _context.AddGeneratedCodeAttribute(field);
 
         _classInfo.Type.Fields.Add(field);
@@ -160,5 +165,87 @@ internal class ObservablePropertyWeaver
             // Return
             il.Emit(OpCodes.Ret);
         });
+    }
+
+    private static bool IsInitOnlySetter(MethodDefinition setMethod) =>
+        setMethod.ReturnType is RequiredModifierType requiredModifier
+        && requiredModifier.ModifierType.FullName
+            == "System.Runtime.CompilerServices.IsExternalInit";
+
+    private void MigrateCustomFieldAttributes(
+        FieldDefinition sourceField,
+        FieldDefinition targetField
+    )
+    {
+        if (sourceField.HasCustomAttributes is false)
+            return;
+
+        foreach (var attribute in sourceField.CustomAttributes)
+        {
+            var fullName = attribute.AttributeType.FullName;
+            if (
+                fullName
+                is "System.Runtime.CompilerServices.CompilerGeneratedAttribute"
+                    or "System.Diagnostics.DebuggerBrowsableAttribute"
+                    or "System.CodeDom.Compiler.GeneratedCodeAttribute"
+            )
+            {
+                continue;
+            }
+
+            var cloned = new CustomAttribute(
+                _context.ModuleDefinition.ImportReference(attribute.Constructor)
+            );
+            if (attribute.HasConstructorArguments)
+            {
+                foreach (var arg in attribute.ConstructorArguments)
+                    cloned.ConstructorArguments.Add(CloneAttributeArgument(arg));
+            }
+            if (attribute.HasFields)
+            {
+                foreach (var namedField in attribute.Fields)
+                {
+                    cloned.Fields.Add(
+                        new CustomAttributeNamedArgument(
+                            namedField.Name,
+                            CloneAttributeArgument(namedField.Argument)
+                        )
+                    );
+                }
+            }
+            if (attribute.HasProperties)
+            {
+                foreach (var namedProp in attribute.Properties)
+                {
+                    cloned.Properties.Add(
+                        new CustomAttributeNamedArgument(
+                            namedProp.Name,
+                            CloneAttributeArgument(namedProp.Argument)
+                        )
+                    );
+                }
+            }
+            targetField.CustomAttributes.Add(cloned);
+        }
+    }
+
+    private CustomAttributeArgument CloneAttributeArgument(CustomAttributeArgument argument)
+    {
+        var importedType = _context.ModuleDefinition.ImportReference(argument.Type);
+        if (argument.Value is TypeReference typeValue)
+        {
+            return new CustomAttributeArgument(
+                importedType,
+                _context.ModuleDefinition.ImportReference(typeValue)
+            );
+        }
+        if (argument.Value is CustomAttributeArgument[] nestedArgs)
+        {
+            return new CustomAttributeArgument(
+                importedType,
+                nestedArgs.Select(CloneAttributeArgument).ToArray()
+            );
+        }
+        return new CustomAttributeArgument(importedType, argument.Value);
     }
 }

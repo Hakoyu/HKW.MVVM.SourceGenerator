@@ -9,11 +9,4 @@
   <ItemGroup>
     <PackageReference Include="FodyHelpers" Version="6.9.3" />
   </ItemGroup>
-
-  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
-    <Copy
-      SourceFiles="$(OutDir)$(AssemblyName).dll"
-      DestinationFiles="$(OutDir)HKW.MVVM.SourceGenerator.dll"
-    />
-  </Target>
 </Project>

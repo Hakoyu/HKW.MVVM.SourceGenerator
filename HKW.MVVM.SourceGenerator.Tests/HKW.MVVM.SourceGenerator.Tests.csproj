@@ -32,7 +32,11 @@
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="true"
     />
-    <WeaverFiles Include="$(MSBuildThisFileDirectory)..\HKW.MVVM.SourceGenerator.Fody\bin\$(Configuration)\netstandard2.0\HKW.MVVM.SourceGenerator.Fody.dll" />
+    <ProjectReference
+      Include="..\HKW.MVVM.SourceGenerator.Fody\HKW.MVVM.SourceGenerator.Fody.csproj"
+      ReferenceOutputAssembly="false"
+      Private="false"
+    />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Fody" Version="6.9.3">
@@ -49,6 +53,16 @@
       Version="11.0.0"
     />
   </ItemGroup>
+  <Target Name="ResolveFodyWeaverFiles" BeforeTargets="FodyTarget">
+    <MSBuild
+      Projects="..\HKW.MVVM.SourceGenerator.Fody\HKW.MVVM.SourceGenerator.Fody.csproj"
+      Targets="GetTargetPath"
+      Properties="Configuration=$(Configuration);TargetFramework=netstandard2.0"
+    >
+      <Output TaskParameter="TargetOutputs" ItemName="WeaverFiles" />
+    </MSBuild>
+  </Target>
+
   <Target Name="DisableMvvmToolkitSourceGenerators" BeforeTargets="CoreCompile">
     <ItemGroup>
       <_MvvmToolkitAnalyzers

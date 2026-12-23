@@ -8,14 +8,12 @@ on:
       - 'v*'   # 例如推送 v1.0.0 时触发
   pull_request:
 
-jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+permissions:
+  contents: read
 
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -34,13 +32,12 @@ jobs:
         run: dotnet test --configuration Release --no-build
 
   publish-nuget:
-    needs: test
     if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-and-test
     runs-on: ubuntu-latest
     permissions:
       id-token: write   # 启用 OIDC Token
       contents: read    # 读取仓库内容
-
     steps:
       - uses: actions/checkout@v4
 
@@ -53,13 +50,13 @@ jobs:
         run: dotnet restore
 
       - name: Build
-        run: dotnet build --configuration Release --no-restore -p:GeneratePackageOnBuild=false
+        run: dotnet build --configuration Release --no-restore
 
       - name: Pack library
-        run: dotnet pack HKW.MVVM.SourceGenerator/HKW.MVVM.SourceGenerator.csproj --configuration Release --no-build --output ./artifacts
+        run: dotnet pack --configuration Release --no-build --output ./artifacts
 
       # 登录并获取临时 API Key
-      - name: NuGet login (OIDC → temp API key)
+      - name: NuGet login (OIDC -> temp API key)
         uses: NuGet/login@v1
         id: login
         with:
@@ -73,7 +70,7 @@ jobs:
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
-          $packages = @(Get-ChildItem -Path .\artifacts -Filter *.nupkg -File)
+          $packages = @(Get-ChildItem -Path ./artifacts -Filter *.nupkg -File)
           if ($packages.Count -eq 0) {
             throw "No NuGet packages found."
           }

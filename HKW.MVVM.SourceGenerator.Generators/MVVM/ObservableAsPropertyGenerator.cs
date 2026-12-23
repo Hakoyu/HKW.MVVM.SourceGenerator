@@ -74,6 +74,7 @@ internal sealed class ObservableAsPropertyGenerator
         var oaphType = $"global::HKW.MVVM.ObservableAsPropertyHelper<{propertyTypeName}>";
         var oaphInitializeMethodName = $"Initialize{propertySymbol.Name}OAPH";
         var field = "_" + propertySymbol.Name.FirstLetterToLower() + "OAPH";
+        _classInfo.TrackExpressionProperty(propertySymbol);
 
         _classInfo.HelperMembers.Add(
             MVVMGeneratedMemberModel.CreateField(

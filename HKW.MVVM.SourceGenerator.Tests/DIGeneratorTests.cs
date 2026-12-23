@@ -79,6 +79,21 @@ public sealed class DIGeneratorTests
     }
 
     [TestMethod]
+    public void PropertyInjection_SupportsOverriddenVirtualPropertyAndHiddenBaseProperty()
+    {
+        using var provider = new PropertyHierarchyServices().BuildServiceProvider();
+
+        var service = provider.GetRequiredService<DerivedPropertyHierarchyService>();
+        var baseView = (BasePropertyHierarchyService)service;
+
+        Assert.IsNotNull(service.VirtualProp);
+        Assert.AreSame(baseView.VirtualProp, service.VirtualProp);
+        Assert.IsNotNull(service.HiddenProp);
+        Assert.IsNotNull(baseView.HiddenProp);
+        Assert.IsTrue(service.ObservedBothPropertiesBeforeMethodInjection);
+    }
+
+    [TestMethod]
     public void HonorsGeneratedLifetimes()
     {
         var services = new ServiceCollection();
@@ -479,7 +494,7 @@ public sealed class DIGeneratorTests
         using var provider = new DIServiceProvider(
             new ServiceCollection().AddTransient(_ =>
             {
-                if (!barrier.SignalAndWait(TimeSpan.FromSeconds(5)))
+                if (barrier.SignalAndWait(TimeSpan.FromSeconds(5)) is false)
                     throw new TimeoutException("Transient factories were serialized.");
                 return new ConcurrentTransient();
             })
@@ -734,9 +749,9 @@ public sealed partial class DuplicateRegistrationServices : DIConfigurationBase
     protected override void Configure(IServiceCollection services)
     {
         Register<DuplicateDependency>();
-#pragma warning disable DI009 // Dependency injection registration is duplicated
+#pragma warning disable HKWDI009 // Dependency injection registration is duplicated
         Register<DuplicateDependency>();
-#pragma warning restore DI009 // Dependency injection registration is duplicated
+#pragma warning restore HKWDI009 // Dependency injection registration is duplicated
     }
 }
 
@@ -1196,6 +1211,46 @@ public sealed class MethodMissingDependencyService
     internal void Initialize(IgnoredDependency dependency) => Dependency = dependency;
 
     public IgnoredDependency? Dependency { get; private set; }
+}
+
+public class BasePropertyHierarchyService
+{
+    [DIProperty]
+    public virtual ConstructorDependency VirtualProp { get; set; } = null!;
+
+    [DIProperty]
+    public PropertyDependency HiddenProp { get; set; } = null!;
+}
+
+public sealed class DerivedPropertyHierarchyService : BasePropertyHierarchyService
+{
+    [DIProperty]
+    public override ConstructorDependency VirtualProp { get; set; } = null!;
+
+    [DIProperty]
+    public new CustomDependency HiddenProp { get; init; } = null!;
+
+    public bool ObservedBothPropertiesBeforeMethodInjection { get; private set; }
+
+    [DIMethod]
+    internal void VerifyPropertiesReady()
+    {
+        ObservedBothPropertiesBeforeMethodInjection =
+            VirtualProp is not null
+            && HiddenProp is not null
+            && ((BasePropertyHierarchyService)this).HiddenProp is not null;
+    }
+}
+
+public sealed partial class PropertyHierarchyServices : DIConfigurationBase
+{
+    protected override void Configure(IServiceCollection services)
+    {
+        Register<ConstructorDependency>();
+        Register<PropertyDependency>();
+        Register<CustomDependency>();
+        Register<DerivedPropertyHierarchyService>();
+    }
 }
 
 public sealed class MethodInjectionDependency;

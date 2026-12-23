@@ -278,18 +278,6 @@ public sealed class DIGenerator : IIncrementalGenerator
             DIDescriptors.CircularDependency.Id,
             DIDescriptors.CaptiveScopedDependency.Id
         );
-        var isConstructible = IsRegistrationConstructible(compilation, implementationType);
-        var dependencies = Array.Empty<DIDependencyModel>();
-        if (isConstructible)
-        {
-            var namedImplementation = (INamedTypeSymbol)implementationType;
-            var constructor = SelectConstructor(compilation, namedImplementation)!;
-            dependencies = GetRegistrationDependencies(
-                compilation,
-                namedImplementation,
-                constructor
-            );
-        }
 
         var factorySuccess = TryCreateFactory(
             compilation,
@@ -298,6 +286,7 @@ public sealed class DIGenerator : IIncrementalGenerator
             location,
             out var factoryExpression,
             out var methodInvocations,
+            out var dependencies,
             out var factoryDiagnostic
         );
 
@@ -318,12 +307,14 @@ public sealed class DIGenerator : IIncrementalGenerator
             SourceFilePath: location.SourceTree?.FilePath ?? string.Empty,
             SourceSpanStart: location.SourceSpan.Start,
             LocationAnchor: locationAnchor,
-            IsConstructible: isConstructible,
+            IsConstructible: factorySuccess,
             FactoryExpression: factorySuccess ? factoryExpression : null,
             MethodInvocations: factorySuccess
                 ? new EquatableArray<string>(methodInvocations)
                 : EquatableArray<string>.Empty,
-            Dependencies: new EquatableArray<DIDependencyModel>(dependencies),
+            Dependencies: factorySuccess
+                ? new EquatableArray<DIDependencyModel>(dependencies)
+                : EquatableArray<DIDependencyModel>.Empty,
             FactoryDiagnostic: factoryDiagnostic
         );
     }
@@ -794,20 +785,6 @@ public sealed class DIGenerator : IIncrementalGenerator
         return constructors;
     }
 
-    private static IMethodSymbol? SelectConstructor(
-        Compilation compilation,
-        INamedTypeSymbol implementationType
-    )
-    {
-        var constructors = GetCandidateConstructors(compilation, implementationType);
-        var markedConstructors = constructors
-            .Where(static constructor => constructor.HasAttribute(DIConstructorAttributeName))
-            .ToImmutableArray();
-        if (constructors.Length == 1 && markedConstructors.Length <= 1)
-            return constructors[0];
-        return markedConstructors.Length == 1 ? markedConstructors[0] : null;
-    }
-
     private static DIDependencyModel GetDependencyModel(ITypeSymbol type)
     {
         if (
@@ -856,11 +833,13 @@ public sealed class DIGenerator : IIncrementalGenerator
         Location registrationLocation,
         out string factoryExpression,
         out string[] methodInvocations,
+        out DIDependencyModel[] dependencies,
         out DiagnosticInfo? diagnostic
     )
     {
         factoryExpression = string.Empty;
         methodInvocations = Array.Empty<string>();
+        dependencies = Array.Empty<DIDependencyModel>();
         diagnostic = null;
         if (
             rawImplementationType is not INamedTypeSymbol implementationType
@@ -938,14 +917,14 @@ public sealed class DIGenerator : IIncrementalGenerator
             constructor.Parameters.Select(parameter => Resolve(parameter.Type))
         );
         var properties = GetInjectedProperties(compilation, implementationType);
-        foreach (var property in properties)
+        var initializerProperties = new List<IPropertySymbol>();
+        var postConstructionProperties = new List<IPropertySymbol>();
+        foreach (var entry in properties)
         {
+            var property = entry.Property;
             if (
-                property.IsStatic
-                || property.IsIndexer
-                || property.SetMethod is null
-                || property.SetMethod.DeclaredAccessibility < Accessibility.Internal
-                || property.SetMethod.IsAccessibleFromAssembly(compilation) is false
+                IsValidInjectedProperty(compilation, property) is false
+                || (entry.IsHiddenByDerivedMember && property.SetMethod!.IsInitOnly)
             )
             {
                 diagnostic = DiagnosticInfo.Create(
@@ -956,6 +935,11 @@ public sealed class DIGenerator : IIncrementalGenerator
                 );
                 return false;
             }
+
+            if (entry.IsHiddenByDerivedMember)
+                postConstructionProperties.Add(property);
+            else
+                initializerProperties.Add(property);
         }
 
         var methods = GetInjectedMethods(compilation, implementationType);
@@ -979,10 +963,10 @@ public sealed class DIGenerator : IIncrementalGenerator
             .Append('(')
             .Append(arguments)
             .Append(')');
-        if (properties.Count > 0)
+        if (initializerProperties.Count > 0)
         {
             builder.Append(" { ");
-            foreach (var property in properties)
+            foreach (var property in initializerProperties)
             {
                 builder
                     .Append(property.Name)
@@ -993,11 +977,37 @@ public sealed class DIGenerator : IIncrementalGenerator
             builder.Append('}');
         }
         factoryExpression = builder.ToString();
-        methodInvocations = methods
-            .Select(method => CreateMethodInvocation(implementationType, method))
+        methodInvocations = postConstructionProperties
+            .Select(CreateHiddenPropertyAssignment)
+            .Concat(methods.Select(method => CreateMethodInvocation(implementationType, method)))
+            .ToArray();
+        dependencies = constructor
+            .Parameters.Select(parameter => parameter.Type)
+            .Concat(properties.Select(entry => entry.Property.Type))
+            .Concat(
+                methods.SelectMany(method => method.Parameters).Select(parameter => parameter.Type)
+            )
+            .Select(GetDependencyModel)
             .ToArray();
         return true;
     }
+
+    private static string CreateHiddenPropertyAssignment(IPropertySymbol property)
+    {
+        return $"(({property.ContainingType!.GetGlobalFullName(includeNullability: false)})instance).{property.Name} = {Resolve(property.Type)}";
+    }
+
+    private static bool IsValidInjectedProperty(
+        Compilation compilation,
+        IPropertySymbol property
+    ) =>
+        property.IsStatic is false
+        && property.IsIndexer is false
+        && property.DeclaredAccessibility >= Accessibility.Internal
+        && property.IsAccessibleFromAssembly(compilation)
+        && property.SetMethod is not null
+        && property.SetMethod.DeclaredAccessibility >= Accessibility.Internal
+        && property.SetMethod.IsAccessibleFromAssembly(compilation);
 
     /// <summary>
     /// 创建对象构建后调用注入方法的语句
@@ -1016,53 +1026,6 @@ public sealed class DIGenerator : IIncrementalGenerator
 
         // 基类成员通过显式转换调用, 保证虚方法与隐藏方法均只执行一次
         return $"(({method.ContainingType!.GetGlobalFullName(includeNullability: false)})instance).{method.Name}({arguments})";
-    }
-
-    /// <summary>
-    /// 判断注册是否可参与静态依赖分析
-    /// </summary>
-    private static bool IsRegistrationConstructible(
-        Compilation compilation,
-        ITypeSymbol rawImplementationType
-    )
-    {
-        if (
-            rawImplementationType is not INamedTypeSymbol implementationType
-            || implementationType.TypeKind != TypeKind.Class
-            || implementationType.IsAbstract
-            || implementationType.IsUnboundGenericType
-            || SelectConstructor(compilation, implementationType) is not { } constructor
-            || constructor.DeclaredAccessibility < Accessibility.Internal
-            || constructor.IsAccessibleFromAssembly(compilation) is false
-        )
-            return false;
-
-        return GetInjectedMethods(compilation, implementationType)
-            .All(method => IsValidInjectedMethod(compilation, method));
-    }
-
-    /// <summary>
-    /// 获取注册的构造, 属性与方法的全部依赖
-    /// </summary>
-    private static DIDependencyModel[] GetRegistrationDependencies(
-        Compilation compilation,
-        INamedTypeSymbol implementationType,
-        IMethodSymbol constructor
-    )
-    {
-        return constructor
-            .Parameters.Select(parameter => parameter.Type)
-            .Concat(
-                GetInjectedProperties(compilation, implementationType)
-                    .Select(property => property.Type)
-            )
-            .Concat(
-                GetInjectedMethods(compilation, implementationType)
-                    .SelectMany(method => method.Parameters)
-                    .Select(parameter => parameter.Type)
-            )
-            .Select(GetDependencyModel)
-            .ToArray();
     }
 
     /// <summary>
@@ -1131,23 +1094,99 @@ public sealed class DIGenerator : IIncrementalGenerator
         && method.IsAccessibleFromAssembly(compilation)
         && method.Parameters.All(static parameter => parameter.RefKind is RefKind.None);
 
-    private static List<IPropertySymbol> GetInjectedProperties(
+    private static List<InjectedPropertyEntry> GetInjectedProperties(
         Compilation compilation,
         INamedTypeSymbol implementationType
     )
     {
-        var properties = new List<IPropertySymbol>();
+        var typeChain = new List<INamedTypeSymbol>();
         for (var type = implementationType; type is not null; type = type.BaseType)
         {
             if (type.ContainingAssembly.SymbolEquals(compilation.Assembly) is false)
                 break;
-            properties.AddRange(
-                type.GetMembers()
-                    .OfType<IPropertySymbol>()
-                    .Where(static property => property.HasAttribute(DIPropertyAttributeName))
-            );
+            typeChain.Add(type);
         }
-        return properties;
+        typeChain.Reverse();
+
+        // 记录整条继承链中每一层声明的普通实例属性名称与虚槽位, 用于判断基类属性是否被派生类 new 隐藏
+        var declaredSlotsByName = new Dictionary<string, List<(int TypeIndex, ISymbol BaseSlot)>>(
+            StringComparer.Ordinal
+        );
+        for (var typeIndex = 0; typeIndex < typeChain.Count; typeIndex++)
+        {
+            foreach (var member in typeChain[typeIndex].GetMembers())
+            {
+                if (member is IPropertySymbol { IsIndexer: true })
+                    continue;
+                if (member is IPropertySymbol prop)
+                {
+                    if (declaredSlotsByName.TryGetValue(prop.Name, out var list) is false)
+                        list = declaredSlotsByName[prop.Name] = [];
+                    list.Add((typeIndex, GetPropertyBaseSlot(prop)));
+                }
+                else if (member is IFieldSymbol or IMethodSymbol or IEventSymbol)
+                {
+                    if (member.IsImplicitlyDeclared)
+                        continue;
+                    if (declaredSlotsByName.TryGetValue(member.Name, out var list) is false)
+                        list = declaredSlotsByName[member.Name] = [];
+                    list.Add((typeIndex, member));
+                }
+            }
+        }
+
+        var entries = new List<(IPropertySymbol Property, int TypeIndex, ISymbol Slot)>();
+        var indexBySlot = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
+
+        for (var typeIndex = 0; typeIndex < typeChain.Count; typeIndex++)
+        {
+            var markedProperties = typeChain[typeIndex]
+                .GetMembers()
+                .OfType<IPropertySymbol>()
+                .Where(static property => property.HasAttribute(DIPropertyAttributeName))
+                .OrderBy(static property =>
+                    property.Locations.FirstOrDefault()?.SourceSpan.Start ?? int.MaxValue
+                );
+
+            foreach (var property in markedProperties)
+            {
+                var slot = GetPropertyBaseSlot(property);
+                // 派生类 override 基类已标注的虚属性时合并为单一槽位, 避免在对象初始化器中重复赋值导致 CS1912
+                if (indexBySlot.TryGetValue(slot, out var existingIndex))
+                {
+                    if (
+                        IsValidInjectedProperty(compilation, entries[existingIndex].Property)
+                        is false
+                    )
+                        continue;
+                    entries[existingIndex] = (property, typeIndex, slot);
+                    continue;
+                }
+                indexBySlot.Add(slot, entries.Count);
+                entries.Add((property, typeIndex, slot));
+            }
+        }
+
+        var results = new List<InjectedPropertyEntry>(entries.Count);
+        foreach (var (property, typeIndex, slot) in entries)
+        {
+            var isHidden =
+                declaredSlotsByName.TryGetValue(property.Name, out var declarations)
+                && declarations.Any(decl =>
+                    decl.TypeIndex > typeIndex
+                    && SymbolEqualityComparer.Default.Equals(decl.BaseSlot, slot) is false
+                );
+            results.Add(new InjectedPropertyEntry(property, isHidden));
+        }
+        return results;
+    }
+
+    private static IPropertySymbol GetPropertyBaseSlot(IPropertySymbol property)
+    {
+        var current = property;
+        while (current.OverriddenProperty is not null)
+            current = current.OverriddenProperty;
+        return current;
     }
 
     private static string Resolve(ITypeSymbol type)
@@ -1172,6 +1211,11 @@ public sealed class DIGenerator : IIncrementalGenerator
         var globalTypeName = type.GetGlobalFullName(includeNullability: false);
         return $"global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{globalTypeName}>(serviceProvider)";
     }
+
+    private readonly record struct InjectedPropertyEntry(
+        IPropertySymbol Property,
+        bool IsHiddenByDerivedMember
+    );
 
     private sealed class InjectedMethodEntry(
         IMethodSymbol method,

@@ -41,7 +41,8 @@ internal sealed class ObservablePropertyGenerator
             return;
         }
         if (
-            propertySymbol.IsAutoProperty() is false
+            propertySymbol.SetMethod.IsInitOnly
+            || propertySymbol.IsAutoProperty() is false
             || HasSyntaxGetAndSetAccessors(propertySymbol) is false
         )
         {

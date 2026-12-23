@@ -34,13 +34,18 @@ internal sealed class NotifyPropertyChangeFromGenerator
     }
 
     /// <summary>
-    /// 阶段 B: 在所有依赖和 RelayCommand CanExecute 回调均已登记完成后, 生成通知方法与缓存成员
+    /// 阶段 B: 在所有依赖和 RelayCommand CanExecute 回调均已登记完成后, 按拓扑序生成通知方法与缓存成员
     /// </summary>
     public void Emit(Dictionary<IPropertySymbol, NotifyPropertyChangeFromInfo> infoByProperty)
     {
-        foreach (var info in infoByProperty.Values.Where(x => x.PropertyNames.Count > 0))
+        var infoByName = infoByProperty
+            .Values.Where(static x => x.PropertyNames.Count > 0)
+            .ToDictionary(static x => x.Property.Name, StringComparer.Ordinal);
+
+        foreach (var propertyName in _classInfo.ComputedPropertyTopologicalOrder)
         {
-            GenerateFromInfo(info);
+            if (infoByName.TryGetValue(propertyName, out var info))
+                GenerateFromInfo(info);
         }
     }
 
@@ -158,18 +163,167 @@ internal sealed class NotifyPropertyChangeFromGenerator
         Dictionary<IPropertySymbol, NotifyPropertyChangeFromInfo> infoByProperty
     )
     {
+        var infoByName = new Dictionary<string, NotifyPropertyChangeFromInfo>(
+            StringComparer.Ordinal
+        );
+        var declarationIndexByName = new Dictionary<string, int>(StringComparer.Ordinal);
+        var dependentsBySource = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var rootSources = new List<string>();
+        var seenRootSources = new HashSet<string>(StringComparer.Ordinal);
+
+        var index = 0;
         foreach (var info in infoByProperty.Values)
         {
             if (info.PropertyNames.Count == 0)
                 continue;
 
-            _classInfo.NotifiedPropertyNames.Add(info.Property.Name);
-            foreach (var param in info.PropertyNames)
+            var targetName = info.Property.Name;
+            infoByName[targetName] = info;
+            declarationIndexByName[targetName] = index++;
+            _classInfo.NotifiedPropertyNames.Add(targetName);
+
+            foreach (var source in info.PropertyNames)
             {
-                _classInfo.AddPropertyChangingAction(param, info.ChangingMethodName + "();");
-                _classInfo.AddPropertyChangedAction(param, info.ChangedMethodName + "();");
+                if (dependentsBySource.TryGetValue(source, out var targets) is false)
+                    targets = dependentsBySource[source] = [];
+                if (targets.Contains(targetName) is false)
+                    targets.Add(targetName);
             }
         }
+
+        // 收集所有非计算属性的根触发源 (当前类可写属性与被监听的基类属性)
+        foreach (var info in infoByName.Values)
+        {
+            foreach (var source in info.PropertyNames)
+            {
+                if (infoByName.ContainsKey(source) is false && seenRootSources.Add(source))
+                    rootSources.Add(source);
+            }
+        }
+
+        // 按全局拓扑序计算所有计算属性顺序, 确保 Helper 构造函数中缓存初始化及基类广播通知均遵循依赖拓扑序
+        var globalTopologicalOrder = SortSubgraphTopologically(
+            infoByName.Keys,
+            dependentsBySource,
+            declarationIndexByName
+        );
+        _classInfo.SetComputedPropertyTopologicalOrder(globalTopologicalOrder);
+
+        foreach (var rootSource in rootSources)
+        {
+            var isBaseProperty = _classInfo.PropertyByName.ContainsKey(rootSource) is false;
+            var reachable = CollectReachableDependents(rootSource, dependentsBySource);
+            var orderedTargets = SortSubgraphTopologically(
+                reachable,
+                dependentsBySource,
+                declarationIndexByName
+            );
+
+            foreach (var targetName in orderedTargets)
+            {
+                var targetInfo = infoByName[targetName];
+                if (isBaseProperty)
+                    targetInfo.TriggeredByBaseProperty = true;
+
+                _classInfo.AddPropertyChangingAction(
+                    rootSource,
+                    targetInfo.ChangingMethodName + "();"
+                );
+                _classInfo.AddPropertyChangedAction(
+                    rootSource,
+                    targetInfo.ChangedMethodName + "();"
+                );
+            }
+        }
+    }
+
+    private static HashSet<string> CollectReachableDependents(
+        string rootSource,
+        Dictionary<string, List<string>> dependentsBySource
+    )
+    {
+        var reachable = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<string>();
+        if (dependentsBySource.TryGetValue(rootSource, out var directTargets))
+        {
+            foreach (var target in directTargets)
+            {
+                if (reachable.Add(target))
+                    queue.Enqueue(target);
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            if (dependentsBySource.TryGetValue(current, out var nextTargets) is false)
+                continue;
+            foreach (var next in nextTargets)
+            {
+                if (reachable.Add(next))
+                    queue.Enqueue(next);
+            }
+        }
+        return reachable;
+    }
+
+    private static List<string> SortSubgraphTopologically(
+        IEnumerable<string> subsetNodes,
+        Dictionary<string, List<string>> dependentsBySource,
+        Dictionary<string, int> declarationIndexByName
+    )
+    {
+        var nodeSet = new HashSet<string>(subsetNodes, StringComparer.Ordinal);
+        var inDegree = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var node in nodeSet)
+            inDegree[node] = 0;
+
+        foreach (var node in nodeSet)
+        {
+            if (dependentsBySource.TryGetValue(node, out var targets) is false)
+                continue;
+            foreach (var target in targets)
+            {
+                if (nodeSet.Contains(target))
+                    inDegree[target]++;
+            }
+        }
+
+        var ready = nodeSet
+            .Where(node => inDegree[node] == 0)
+            .OrderBy(node => declarationIndexByName[node])
+            .ToList();
+        var ordered = new List<string>(nodeSet.Count);
+
+        while (ready.Count > 0)
+        {
+            var current = ready[0];
+            ready.RemoveAt(0);
+            ordered.Add(current);
+
+            if (dependentsBySource.TryGetValue(current, out var targets) is false)
+                continue;
+
+            var addedAny = false;
+            foreach (var target in targets)
+            {
+                if (nodeSet.Contains(target) is false)
+                    continue;
+                inDegree[target]--;
+                if (inDegree[target] == 0)
+                {
+                    ready.Add(target);
+                    addedAny = true;
+                }
+            }
+
+            if (addedAny)
+                ready.Sort(
+                    (a, b) => declarationIndexByName[a].CompareTo(declarationIndexByName[b])
+                );
+        }
+
+        return ordered;
     }
 
     private NotifyPropertyChangeFromInfo? AnalyzeProperty(IPropertySymbol property)
@@ -320,6 +474,7 @@ internal sealed class NotifyPropertyChangeFromGenerator
         var changedContents = GenerateChangedMethodContexts(info);
         if (info.CacheMode != NotifyPropertyChangeFromCacheMode.Disable)
         {
+            _classInfo.TrackExpressionProperty(info.Property);
             // 缓存字段
             var fieldName = $"_{info.Property.Name.FirstLetterToLower()}Cache";
             var propertyTypeName = info.Property.Type.GetGlobalFullName(includeNullability: true);
@@ -348,9 +503,7 @@ internal sealed class NotifyPropertyChangeFromGenerator
             changedContents.Insert(0, ass);
         }
         // 基类属性变更通知会从外层类调用 Helper.NotifyXxxChanging/Changed, 因此使用 internal 可访问性
-        var helperMethodAccessibility = info.PropertyNames.Any(name =>
-            _classInfo.PropertyByName.ContainsKey(name) is false
-        )
+        var helperMethodAccessibility = info.TriggeredByBaseProperty
             ? Accessibility.Internal
             : Accessibility.NotApplicable;
         _classInfo.HelperMembers.Add(
@@ -373,10 +526,10 @@ internal sealed class NotifyPropertyChangeFromGenerator
 
     public List<string> GenerateChangingMethodContexts(NotifyPropertyChangeFromInfo info)
     {
-        var contents = new List<string>();
-        contents.Add(
-            $"{ClassInfo.SourceName}.OnPropertyChanging({_classInfo.GetChangingArgs(info.Property.Name)});"
-        );
+        var contents = new List<string>
+        {
+            $"{ClassInfo.SourceName}.OnPropertyChanging({_classInfo.GetChangingArgs(info.Property.Name)});",
+        };
         if (
             _classInfo.PropertyChangingMemberByName.TryGetValue(
                 info.Property.Name,
@@ -393,10 +546,10 @@ internal sealed class NotifyPropertyChangeFromGenerator
 
     public List<string> GenerateChangedMethodContexts(NotifyPropertyChangeFromInfo info)
     {
-        var contents = new List<string>();
-        contents.Add(
-            $"{ClassInfo.SourceName}.OnPropertyChanged({_classInfo.GetChangedArgs(info.Property.Name)});"
-        );
+        var contents = new List<string>
+        {
+            $"{ClassInfo.SourceName}.OnPropertyChanged({_classInfo.GetChangedArgs(info.Property.Name)});",
+        };
 
         if (
             _classInfo.PropertyChangedMemberByName.TryGetValue(

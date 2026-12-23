@@ -72,7 +72,7 @@ public class AttributeParamDictionary : IDictionary<string, AttributeParam>
     /// <param name="customAttribute">特性数据</param>
     public AttributeParamDictionary(CustomAttribute customAttribute)
     {
-        // 分析构造,但ConstructorArguments重没有参数名称,所以从Resolve获取参数名称
+        // 分析构造, 但 ConstructorArguments 中没有参数名称, 所以从 Resolve 获取参数名称
         foreach (
             var (argument, parameter) in customAttribute.ConstructorArguments.Zip(
                 customAttribute.Constructor.Resolve().Parameters,

@@ -7,125 +7,143 @@ namespace HKW.MVVM.SourceGenerator;
 
 internal static class MVVMDescriptors
 {
-    public const string Category = "HKW.MVVM.SourceGenerator";
+    public const string Category = "HKW.MVVMGenerator";
 
     public static readonly DiagnosticDescriptor NotPartialClass = new(
-        id: "MVVM0001",
-        title: "Not partial class",
-        messageFormat: "This class inherits from ObservableObject and must be declared as a partial class (including any containing types). Please add the 'partial' keyword.",
-        category: Category,
+        "HKWMVVM0001",
+        "Not partial class",
+        "This class inherits from ObservableObject and must be declared as a partial class (including any containing types). Please add the 'partial' keyword.",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
     public static readonly DiagnosticDescriptor AttributePropertyNotHaveSetMethod = new(
-        id: "MVVM0002",
-        title: "Property not have SetMethod",
-        messageFormat: "Attribute '{0}' is not valid for property without SetMethod",
-        category: Category,
+        "HKWMVVM0002",
+        "Property not have SetMethod",
+        "Attribute '{0}' is not valid for property without SetMethod",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
     public static readonly DiagnosticDescriptor AttributePropertyHasSetMethod = new(
-        id: "MVVM0003",
-        title: "Property has SetMethod",
-        messageFormat: "Attribute '{0}' is not valid for property with SetMethod",
-        category: Category,
+        "HKWMVVM0003",
+        "Property has SetMethod",
+        "Attribute '{0}' is not valid for property with SetMethod",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
     public static readonly DiagnosticDescriptor RelayCommandParametersGreaterThan1 = new(
-        id: "MVVM0004",
-        title: "Command parameters greater than 1",
-        messageFormat: "Relay command parameters greater than 1",
-        category: Category,
+        "HKWMVVM0004",
+        "Command parameters greater than 1",
+        "Relay command parameters greater than 1",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
     public static readonly DiagnosticDescriptor RelayCommandCanExecutePropertyNotExist = new(
-        id: "MVVM0005",
-        title: "Command can execute property not exist",
-        messageFormat: "Relay command can execute property '{0}' not exist",
-        category: Category,
+        "HKWMVVM0005",
+        "Command can execute property not exist",
+        "Relay command can execute property '{0}' not exist",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
     public static readonly DiagnosticDescriptor NotifyPropertyChangeFromDuplicateProperty = new(
-        id: "MVVM0006",
-        title: "Duplicate notify property change source property",
-        messageFormat: "Notify property change source property '{0}' is duplicated",
-        category: Category,
+        "HKWMVVM0006",
+        "Duplicate notify property change source property",
+        "Notify property change source property '{0}' is duplicated",
+        Category,
         DiagnosticSeverity.Warning,
-        isEnabledByDefault: true
+        true
     );
     public static readonly DiagnosticDescriptor NotifyPropertyChangeFromPropertyNotExist = new(
-        id: "MVVM0007",
-        title: "Notify property change source property not exist",
-        messageFormat: "Notify property change source property '{0}' does not exist",
-        category: Category,
+        "HKWMVVM0007",
+        "Notify property change source property not exist",
+        "Notify property change source property '{0}' does not exist",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
 
     public static readonly DiagnosticDescriptor NotifyPropertyChangeForTargetHasSetMethod = new(
-        id: "MVVM0008",
-        title: "Property has SetMethod",
-        messageFormat: "Attribute 'NotifyPropertyChangeFor' is not valid for target property '{0}' with SetMethod",
-        category: Category,
+        "HKWMVVM0008",
+        "Property has SetMethod",
+        "Attribute 'NotifyPropertyChangeFor' is not valid for target property '{0}' with SetMethod",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
 
     public static readonly DiagnosticDescriptor RelayCommandCanExecutePropertyNotObservable = new(
-        id: "MVVM0009",
-        title: "Command can execute property is not observable",
-        messageFormat: "Command can execute property '{0}' is not observable property, add 'ObservableProperty' or 'NotifyProperty..' attribute to it",
-        category: Category,
+        "HKWMVVM0009",
+        "Command can execute property is not observable",
+        "Command can execute property '{0}' is not observable property, add 'ObservableProperty' or 'NotifyProperty..' attribute to it",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
 
     public static readonly DiagnosticDescriptor NotifyCanExecuteChangedForWarning = new(
-        id: "MVVM0010",
-        title: "Notify can execute changed for warning",
-        messageFormat: "The NotifyCanExecuteChangedForAttribute no longer takes effect; if the current property is observable, NotifyCanExecuteChanged is triggered automatically after the property changes",
-        category: Category,
+        "HKWMVVM0010",
+        "Notify can execute changed for warning",
+        "The NotifyCanExecuteChangedForAttribute no longer takes effect; if the current property is observable, NotifyCanExecuteChanged is triggered automatically after the property changes",
+        Category,
         DiagnosticSeverity.Warning,
-        isEnabledByDefault: true
+        true
     );
 
     public static readonly DiagnosticDescriptor ObservableAsPropertyStructuralError = new(
-        id: "MVVM0011",
-        title: "ObservableAsProperty getter structural error",
-        messageFormat: "ObservableAsProperty getter structural error: expression must follow the pattern 'this.WhenAnyValue(...).ToProperty(...).Value'",
-        category: Category,
+        "HKWMVVM0011",
+        "ObservableAsProperty getter structural error",
+        "ObservableAsProperty getter structural error: expression must follow the pattern 'this.WhenAnyValue(...).ToProperty(...).Value'",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
 
     public static readonly DiagnosticDescriptor NotifyPropertyChangeFromCircularDependency = new(
-        id: "MVVM0012",
-        title: "Circular property change notification",
-        messageFormat: "Circular property change notification detected: {0}",
-        category: Category,
+        "HKWMVVM0012",
+        "Circular property change notification",
+        "Circular property change notification detected: {0}",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
 
     public static readonly DiagnosticDescriptor ObservablePropertyNotAutoProperty = new(
-        id: "MVVM0013",
-        title: "ObservableProperty must be auto-implemented",
-        messageFormat: "Property '{0}' marked with [ObservableProperty] must be an auto-implemented property with both getter and setter",
-        category: Category,
+        "HKWMVVM0013",
+        "ObservableProperty must be auto-implemented",
+        "Property '{0}' marked with [ObservableProperty] must be an auto-implemented property with both getter and non-init setter",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
     );
 
     public static readonly DiagnosticDescriptor ManualPropertyChangeOverrideConflict = new(
-        id: "MVVM0014",
-        title: "Manual property change override conflicts with generated base property observer",
-        messageFormat: "Class '{0}' already overrides '{1}', which conflicts with generated base property change forwarding",
-        category: Category,
+        "HKWMVVM0014",
+        "Manual property change override conflicts with generated base property observer",
+        "Class '{0}' already overrides '{1}', which conflicts with generated base property change forwarding",
+        Category,
         DiagnosticSeverity.Error,
-        isEnabledByDefault: true
+        true
+    );
+
+    public static readonly DiagnosticDescriptor RelayCommandInvalidReturnType = new(
+        "HKWMVVM0015",
+        "Invalid relay command return type",
+        "Method '{0}' marked with [RelayCommand] has invalid return type '{1}'; only 'void' and non-generic 'System.Threading.Tasks.Task' are supported",
+        Category,
+        DiagnosticSeverity.Error,
+        true
+    );
+
+    public static readonly DiagnosticDescriptor RelayCommandDuplicateName = new(
+        "HKWMVVM0016",
+        "Duplicate generated relay command name",
+        "Method '{0}' produces duplicate command property '{1}'",
+        Category,
+        DiagnosticSeverity.Error,
+        true
     );
 }

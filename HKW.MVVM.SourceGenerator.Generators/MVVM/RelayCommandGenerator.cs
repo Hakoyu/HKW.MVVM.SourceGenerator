@@ -53,17 +53,28 @@ internal sealed class RelayCommandGenerator
         // 获取特性的参数
         var attributeInfo = attributeData.GetInfo()!;
 
-        // 是否为异步方法
-        bool isTask = methodSymbol.ReturnType.InheritedFrom(GeneratorHelper.TaskTypeFullName);
-        // 是否为空返回值
+        // 校验返回类型: 仅支持 void 或非泛型 System.Threading.Tasks.Task
         var isReturnTypeVoid = methodSymbol.ReturnType.IsSpecialType(SpecialType.System_Void);
+        var isNonGenericTask =
+            methodSymbol.ReturnType is INamedTypeSymbol { IsGenericType: false } namedReturnType
+            && namedReturnType.IsName(GeneratorHelper.TaskTypeFullName);
+        if (isReturnTypeVoid is false && isNonGenericTask is false)
+        {
+            _classInfo.ReportDiagnostic(
+                MVVMDescriptors.RelayCommandInvalidReturnType,
+                methodSymbol.GetSafeLocation(),
+                methodSymbol.Name,
+                methodSymbol.ReturnType.ToDisplayString()
+            );
+            return;
+        }
 
         GeneratorCommand(
             new(
-                methodSymbol.Name,
+                methodSymbol,
                 isReturnTypeVoid ? null : methodSymbol.ReturnType,
                 methodSymbol.Parameters.SingleOrDefault()?.Type,
-                isTask,
+                isNonGenericTask,
                 attributeInfo
             )
         );
@@ -71,10 +82,25 @@ internal sealed class RelayCommandGenerator
 
     private void GeneratorCommand(RelayCommandInfo commandInfo)
     {
-        var fieldName = $"_{commandInfo.MethodName.FirstLetterToLower()}Command";
-        var propertyName = $"{commandInfo.MethodName}Command";
+        var baseCommandName = GetCommandBaseName(commandInfo.MethodName);
+        var fieldName = $"_{baseCommandName.FirstLetterToLower()}Command";
+        var propertyName = $"{baseCommandName}Command";
 
-        // 先校验 CanExecute, 避免诊断失败时仍生成引用不存在属性的无效代码
+        if (
+            _classInfo.PropertyByName.ContainsKey(propertyName)
+            || _classInfo.GeneratedCommandPropertyNames.Contains(propertyName)
+        )
+        {
+            _classInfo.ReportDiagnostic(
+                MVVMDescriptors.RelayCommandDuplicateName,
+                commandInfo.MethodSymbol.GetSafeLocation(),
+                commandInfo.MethodName,
+                propertyName
+            );
+            return;
+        }
+
+        // 先校验 CanExecute, 避免诊断失败时提前占用命令名称或生成引用不存在属性的无效代码
         string? validatedCanExecuteProperty = null;
         if (commandInfo.AttributeInfo.TryGetParam<string>("CanExecute", out var canExecuteProperty))
         {
@@ -121,6 +147,8 @@ internal sealed class RelayCommandGenerator
             validatedCanExecuteProperty = canExecuteProperty;
         }
 
+        _classInfo.GeneratedCommandPropertyNames.Add(propertyName);
+
         var (commandType, commandCTOR) = GeneratorCommandType(
             commandInfo,
             validatedCanExecuteProperty
@@ -138,7 +166,7 @@ internal sealed class RelayCommandGenerator
             MVVMGeneratedMemberModel.CreateProperty(
                 commandType,
                 propertyName,
-                $"=> {_classInfo.HelperPropertyName}.{fieldName} ?? ({_classInfo.HelperPropertyName}.{fieldName} = {commandCTOR}",
+                $"=> global::System.Threading.LazyInitializer.EnsureInitialized(ref {_classInfo.HelperPropertyName}.{fieldName}!, () => {commandCTOR}",
                 accessibility: Accessibility.Public,
                 comment: $"/// <inheritdoc cref=\"{commandInfo.MethodName}({(commandInfo.ArgumentType is null ? string.Empty : commandInfo.ArgumentType?.GetFullName().ReplaceBraces())})\"/>"
             )
@@ -146,12 +174,25 @@ internal sealed class RelayCommandGenerator
 
         if (validatedCanExecuteProperty is not null)
         {
-            // 命令字段为懒加载, 首次访问前可能为 null, 必须使用空条件调用防止 NullReferenceException
+            // 命令字段为懒加载, 通过原子读取避免在命令从未访问时触发 NullReferenceException 或并发可见性问题
             _classInfo.AddPropertyChangedAction(
                 validatedCanExecuteProperty,
-                $"{fieldName}?.NotifyCanExecuteChanged();"
+                $"global::System.Threading.Volatile.Read(ref {fieldName})?.NotifyCanExecuteChanged();"
             );
         }
+    }
+
+    private static string GetCommandBaseName(string methodName)
+    {
+        const string asyncSuffix = "Async";
+        if (
+            methodName.Length > asyncSuffix.Length
+            && methodName.EndsWith(asyncSuffix, StringComparison.Ordinal)
+        )
+        {
+            return methodName.Substring(0, methodName.Length - asyncSuffix.Length);
+        }
+        return methodName;
     }
 
     private static (string commandType, string commandCTOR) GeneratorCommandType(

@@ -64,7 +64,7 @@ public sealed class DIGeneratorIncrementalTests
     }
 
     [TestMethod]
-    public void Diagnostics_CircularDependency_ReportsDI010()
+    public void Diagnostics_CircularDependency_ReportsHKWDI010()
     {
         const string source = """
             using HKW.MVVM.SourceGenerator;
@@ -86,11 +86,11 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        result.AssertHasDiagnostic("DI010", DiagnosticSeverity.Error);
+        result.AssertHasDiagnostic("HKWDI010", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
-    public void Diagnostics_CaptiveScopedDependency_ReportsDI011()
+    public void Diagnostics_CaptiveScopedDependency_ReportsHKWDI011()
     {
         const string source = """
             using HKW.MVVM.SourceGenerator;
@@ -112,11 +112,11 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        result.AssertHasDiagnostic("DI011", DiagnosticSeverity.Error);
+        result.AssertHasDiagnostic("HKWDI011", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
-    public void Diagnostics_InvalidConfiguration_ReportsDI006()
+    public void Diagnostics_InvalidConfiguration_ReportsHKWDI006()
     {
         const string source = """
             using HKW.MVVM.SourceGenerator;
@@ -131,11 +131,11 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        result.AssertHasDiagnostic("DI006", DiagnosticSeverity.Error);
+        result.AssertHasDiagnostic("HKWDI006", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
-    public void Diagnostics_PragmaWarningDisableSuppressesDI009()
+    public void Diagnostics_PragmaWarningDisableSuppressesHKWDI009()
     {
         const string source = """
             using HKW.MVVM.SourceGenerator;
@@ -150,19 +150,19 @@ public sealed class DIGeneratorIncrementalTests
                 protected override void Configure(IServiceCollection services)
                 {
                     Register<DupDep>();
-            #pragma warning disable DI009
+            #pragma warning disable HKWDI009
                     Register<DupDep>();
-            #pragma warning restore DI009
+            #pragma warning restore HKWDI009
                 }
             }
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        result.AssertNoDiagnostic("DI009");
+        result.AssertNoDiagnostic("HKWDI009");
     }
 
     [TestMethod]
-    public void Diagnostics_DuplicateRegistrationWithoutPragma_ReportsDI009()
+    public void Diagnostics_DuplicateRegistrationWithoutPragma_ReportsHKWDI009()
     {
         const string source = """
             using HKW.MVVM.SourceGenerator;
@@ -183,11 +183,11 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        result.AssertHasDiagnostic("DI009", DiagnosticSeverity.Warning);
+        result.AssertHasDiagnostic("HKWDI009", DiagnosticSeverity.Warning);
     }
 
     [TestMethod]
-    public void Diagnostics_SingletonAndLazySingletonDuplicate_ReportsDI009()
+    public void Diagnostics_SingletonAndLazySingletonDuplicate_ReportsHKWDI009()
     {
         const string source = """
             using HKW.MVVM.SourceGenerator;
@@ -208,7 +208,7 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        result.AssertHasDiagnostic("DI009", DiagnosticSeverity.Warning);
+        result.AssertHasDiagnostic("HKWDI009", DiagnosticSeverity.Warning);
     }
 
     [TestMethod]
@@ -314,13 +314,23 @@ public sealed class DIGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<DIGenerator>([source], AdditionalReferences);
-        result.AssertHasDiagnostic("DI001", messageContains: "[DIConstructor]");
-        foreach (var id in new[] { "DI002", "DI003", "DI004", "DI007", "DI008", "DI012" })
+        result.AssertHasDiagnostic("HKWDI001", messageContains: "[DIConstructor]");
+        foreach (
+            var id in new[]
+            {
+                "HKWDI002",
+                "HKWDI003",
+                "HKWDI004",
+                "HKWDI007",
+                "HKWDI008",
+                "HKWDI012",
+            }
+        )
             result.AssertHasDiagnostic(id);
     }
 
     [TestMethod]
-    public void Diagnostics_CrossAssemblyInternalConstructor_ReportsDI003()
+    public void Diagnostics_CrossAssemblyInternalConstructor_ReportsHKWDI003()
     {
         var externalCompilation = TestHelper.CreateCompilation(
             "ExternalLib",
@@ -359,7 +369,7 @@ public sealed class DIGeneratorIncrementalTests
             [source],
             [.. AdditionalReferences, externalRef]
         );
-        result.AssertHasDiagnostic("DI003", DiagnosticSeverity.Error);
+        result.AssertHasDiagnostic("HKWDI003", DiagnosticSeverity.Error);
     }
 
     [TestMethod]
@@ -415,5 +425,161 @@ public sealed class DIGeneratorIncrementalTests
             generated,
             "new global::ExternalLib.ExternalPublicAndProtectedCtor()"
         );
+    }
+
+    [TestMethod]
+    public void InvalidInjectedProperty_ExcludesServiceFromRegistrationMetadata_AndHiddenInitBasePropertyReportsHKWDI002()
+    {
+        const string invalidPropSource = """
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed class ValidDep;
+
+            public sealed class InvalidPropService
+            {
+                [DIProperty]
+                public ValidDep ReadOnlyDep { get; } = null!;
+            }
+
+            public sealed partial class InvalidPropServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    Register<ValidDep>();
+                    Register<InvalidPropService>();
+                }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<DIGenerator>(
+            [invalidPropSource],
+            AdditionalReferences
+        );
+        result.AssertHasDiagnostic("HKWDI002", DiagnosticSeverity.Error);
+        var generated = result.GetGeneratedSources().Single().Value;
+        Assert.IsFalse(
+            generated.Contains("typeof(global::SampleApp.InvalidPropService)"),
+            "Invalid property service should not be emitted into DIServiceRegistrationMetadata."
+        );
+
+        const string hiddenInitSource = """
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed class DepA;
+            public sealed class DepB;
+
+            public class BaseWithInitProp
+            {
+                [DIProperty]
+                public DepA Prop { get; init; } = null!;
+            }
+
+            public sealed class DerivedHidingInitProp : BaseWithInitProp
+            {
+                [DIProperty]
+                public new DepB Prop { get; set; } = null!;
+            }
+
+            public sealed partial class HiddenInitServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    Register<DepA>();
+                    Register<DepB>();
+                    Register<DerivedHidingInitProp>();
+                }
+            }
+            """;
+
+        var hiddenInitResult = TestHelper.RunGenerator<DIGenerator>(
+            [hiddenInitSource],
+            AdditionalReferences
+        );
+        hiddenInitResult.AssertHasDiagnostic("HKWDI002", DiagnosticSeverity.Error);
+
+        const string invalidBaseOverriddenByValidDerivedSource = """
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed class Dep;
+
+            public class BaseWithPrivateSetterVirtualProp
+            {
+                [DIProperty]
+                public virtual Dep Prop { get; private set; } = null!;
+            }
+
+            public sealed class DerivedOverridingGetterOnly : BaseWithPrivateSetterVirtualProp
+            {
+                [DIProperty]
+                public override Dep Prop
+                {
+                    get => base.Prop;
+                }
+            }
+
+            public sealed partial class InvalidOverrideServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    Register<Dep>();
+                    Register<DerivedOverridingGetterOnly>();
+                }
+            }
+            """;
+
+        var invalidOverrideResult = TestHelper.RunGenerator<DIGenerator>(
+            [invalidBaseOverriddenByValidDerivedSource],
+            AdditionalReferences
+        );
+        invalidOverrideResult.AssertHasDiagnostic("HKWDI002", DiagnosticSeverity.Error);
+
+        const string invalidBaseProtectedInternalVirtualOverriddenInDerivedSource = """
+            using HKW.MVVM.SourceGenerator;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace SampleApp;
+
+            public sealed class Dep;
+
+            public class BaseWithProtectedVirtualProp
+            {
+                [DIProperty]
+                public virtual Dep Prop { get; protected set; } = null!;
+            }
+
+            public sealed class DerivedKeepingProtectedSetter : BaseWithProtectedVirtualProp
+            {
+                [DIProperty]
+                public override Dep Prop
+                {
+                    get => base.Prop;
+                    protected set => base.Prop = value;
+                }
+            }
+
+            public sealed partial class InvalidProtectedOverrideServices : DIConfigurationBase
+            {
+                protected override void Configure(IServiceCollection services)
+                {
+                    Register<Dep>();
+                    Register<DerivedKeepingProtectedSetter>();
+                }
+            }
+            """;
+
+        var invalidProtectedOverrideResult = TestHelper.RunGenerator<DIGenerator>(
+            [invalidBaseProtectedInternalVirtualOverriddenInDerivedSource],
+            AdditionalReferences
+        );
+        invalidProtectedOverrideResult.AssertHasDiagnostic("HKWDI002", DiagnosticSeverity.Error);
     }
 }
