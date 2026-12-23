@@ -355,8 +355,8 @@ internal sealed class NotifyPropertyChangeFromGenerator
             );
             return null;
         }
-        // 获取特性的参数
-        var attributeInfo = attributeData.GetInfo()!;
+        // 获取特性的参数 (不区分大小写兼容 camelCase 构造参数与 PascalCase 命名属性)
+        var attributeInfo = attributeData.GetInfo(StringComparer.OrdinalIgnoreCase)!;
         var propertyNames = attributeInfo.GetParams<string>("propertyNames");
         {
             if (attributeInfo.TryGetParam<string>("propertyName", out var propertyName))
@@ -420,7 +420,7 @@ internal sealed class NotifyPropertyChangeFromGenerator
         {
             var attributeLocation = attributeData.GetSafeLocation();
 
-            var attributeInfo = attributeData.GetInfo()!;
+            var attributeInfo = attributeData.GetInfo(StringComparer.OrdinalIgnoreCase)!;
             var propertyNames = attributeInfo.GetParams<string>("propertyNames");
             if (attributeInfo.TryGetParam<string>("propertyName", out var propertyName))
                 propertyNames = [propertyName, .. propertyNames ?? Array.Empty<string>()];

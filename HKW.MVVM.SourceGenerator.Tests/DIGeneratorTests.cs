@@ -749,9 +749,9 @@ public sealed partial class DuplicateRegistrationServices : DIConfigurationBase
     protected override void Configure(IServiceCollection services)
     {
         Register<DuplicateDependency>();
-#pragma warning disable HKWDI009 // Dependency injection registration is duplicated
+#pragma warning disable HKWDI0009 // Dependency injection registration is duplicated
         Register<DuplicateDependency>();
-#pragma warning restore HKWDI009 // Dependency injection registration is duplicated
+#pragma warning restore HKWDI0009 // Dependency injection registration is duplicated
     }
 }
 

@@ -1,4 +1,5 @@
 ﻿using System.Linq;
+using Fody;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -54,7 +55,7 @@ internal class NotifyPropertyChangeFromWeaver
         // 如果启用了缓存, 则会生成一个新字段来缓存值
         var fieldName = $"_{property.Name.FirstLetterToLower()}Cache";
         var field = _classInfo.HelperType.Fields.FirstOrDefault(x => x.Name == fieldName)
-            ?? throw new WeaverException($"Field {fieldName} not exist");
+            ?? throw new WeavingException($"Field {fieldName} not exist");
 
         var boundField = _context.ModuleDefinition.ImportReference(
             _classInfo.BindHelperField(field)

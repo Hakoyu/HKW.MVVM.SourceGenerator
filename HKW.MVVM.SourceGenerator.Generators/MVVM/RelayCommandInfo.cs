@@ -10,6 +10,7 @@ internal sealed class RelayCommandInfo
         ITypeSymbol? methodReturnType,
         ITypeSymbol? argumentType,
         bool isTask,
+        bool hasCancellationToken,
         AttributeInfo attributeInfo
     )
     {
@@ -18,6 +19,7 @@ internal sealed class RelayCommandInfo
         MethodReturnType = methodReturnType;
         ArgumentType = argumentType;
         IsTask = isTask;
+        HasCancellationToken = hasCancellationToken;
         AttributeInfo = attributeInfo;
     }
 
@@ -26,9 +28,10 @@ internal sealed class RelayCommandInfo
     public ITypeSymbol? MethodReturnType { get; set; }
     public ITypeSymbol? ArgumentType { get; set; }
     public bool IsTask { get; set; }
+    public bool HasCancellationToken { get; set; }
 
     /// <summary>
-    /// (ParamName, TypeAndValue)
+    /// 特性参数字典
     /// </summary>
     public AttributeInfo AttributeInfo { get; set; }
 }

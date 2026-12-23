@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Linq;
+using Fody;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using Mono.Cecil.Rocks;
@@ -7,7 +8,7 @@ using Mono.Cecil.Rocks;
 namespace HKW.MVVM.SourceGenerator.Fody;
 
 /// <summary>
-/// Weaver that converts observables as property helper.
+/// 将 <c>ObservableAsPropertyHelper&lt;T&gt;</c> 暴露为只读属性的编织器
 /// </summary>
 internal class ObservableAsPropertyWeaver
 {
@@ -43,7 +44,7 @@ internal class ObservableAsPropertyWeaver
     }
 
     /// <summary>
-    /// Executes this property weaver.
+    /// 编织属性 Getter 方法体
     /// </summary>
     public void WeaveProperty(PropertyDefinition property)
     {
@@ -58,7 +59,7 @@ internal class ObservableAsPropertyWeaver
 
         var fieldName = "_" + property.Name.FirstLetterToLower() + "OAPH";
         var field = _classInfo.HelperType.Fields.FirstOrDefault(x => x.Name == fieldName)
-            ?? throw new WeaverException($"Field {fieldName} not exist");
+            ?? throw new WeavingException($"Field {fieldName} not exist");
 
         var boundField = _context.ModuleDefinition.ImportReference(
             _classInfo.BindHelperField(field)

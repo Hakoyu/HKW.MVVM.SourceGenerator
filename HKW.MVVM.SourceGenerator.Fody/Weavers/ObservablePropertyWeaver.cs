@@ -1,4 +1,5 @@
 ﻿using System.Linq;
+using Fody;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using Mono.Cecil.Rocks;
@@ -56,7 +57,7 @@ internal class ObservablePropertyWeaver
         var setPropertyMethodDefinition = _classInfo
             .HelperType.Resolve()
             .Methods.SingleOrDefault(x => x.Name == $"SetProperty{property.Name}")
-            ?? throw new WeaverException(
+            ?? throw new WeavingException(
                 $"{_classInfo.HelperType.FullName} does not contain method SetProperty{property.Name}; please check if the class is declared as partial and the property is auto-implemented."
             );
 
@@ -64,13 +65,14 @@ internal class ObservablePropertyWeaver
             _classInfo.BindHelperMethod(setPropertyMethodDefinition)
         );
 
-        // 定位编译器生成的自动属性后备字段 (<PropertyName>k__BackingField), 避免误删用户手写字段
+        // 直接复用编译器生成的自动属性后备字段 (<PropertyName>k__BackingField),
+        // 保留原有的 [field: ...] 自定义特性, NotSerialized 标志及所有构造函数初始化指令, 免除字段删除与指令改写风险
         var expectedBackingFieldName = $"<{property.Name}>k__BackingField";
-        var oldField = property
+        var backingFieldRef = property
             .GetMethod.Body.Instructions.Select(static x => x.Operand)
             .OfType<FieldReference>()
             .FirstOrDefault(x => x.Name == expectedBackingFieldName);
-        if (oldField is null)
+        if (backingFieldRef is null)
         {
             _context.Logger.LogError(
                 $"Property {property.DeclaringType.FullName}.{property.Name} is not an auto-implemented property (missing backing field '{expectedBackingFieldName}')."
@@ -78,75 +80,34 @@ internal class ObservablePropertyWeaver
             return;
         }
 
-        var oldFieldDefinition = oldField.Resolve();
+        var backingFieldDefinition = backingFieldRef.Resolve();
         if (
-            oldFieldDefinition is null
-            || oldFieldDefinition.DeclaringType.FullName != _classInfo.Type.FullName
+            backingFieldDefinition is null
+            || backingFieldDefinition.DeclaringType.FullName != _classInfo.Type.FullName
         )
         {
             _context.Logger.LogError(
-                $"Backing field '{oldField.FullName}' for property {property.DeclaringType.FullName}.{property.Name} could not be resolved on declaring type."
+                $"Backing field '{backingFieldRef.FullName}' for property {property.DeclaringType.FullName}.{property.Name} could not be resolved on declaring type."
             );
             return;
         }
 
-        // 生成一个新字段, 命名为 $PropertyName, 并保留旧后备字段上的序列化等元数据标志及用户自定义 [field: ...] 特性
-        var fieldAttributes = FieldAttributes.Private;
-        if ((oldFieldDefinition.Attributes & FieldAttributes.NotSerialized) != 0)
-            fieldAttributes |= FieldAttributes.NotSerialized;
+        _context.AddGeneratedCodeAttribute(backingFieldDefinition);
+        var boundBackingField = backingFieldDefinition.BindDefinition(_classInfo.Type);
 
-        var field = new FieldDefinition(
-            "$" + property.Name,
-            fieldAttributes,
-            property.PropertyType
-        );
-        MigrateCustomFieldAttributes(oldFieldDefinition, field);
-        _context.AddGeneratedCodeAttribute(field);
-
-        _classInfo.Type.Fields.Add(field);
-        _classInfo.Type.Fields.Remove(oldFieldDefinition);
-
-        var boundNewField = field.BindDefinition(_classInfo.Type);
-
-        // 替换构造函数中对旧后备字段的全部引用指令, 并保留原指令 OpCode (如 stfld / ldfld / ldflda)
-        var constructors = _classInfo.Type.Methods.Where(static x => x.IsConstructor && x.HasBody);
-        foreach (var constructor in constructors)
-        {
-            var matchingInstructions = constructor
-                .Body.Instructions.Where(x =>
-                    x.Operand is FieldReference fieldRef
-                    && (
-                        Equals(fieldRef, oldFieldDefinition)
-                        || Equals(fieldRef.FullName, oldField.FullName)
-                    )
-                )
-                .ToArray();
-            if (matchingInstructions.Length == 0)
-                continue;
-
-            var processor = constructor.Body.GetILProcessor();
-            foreach (var instruction in matchingInstructions)
-            {
-                processor.Replace(
-                    instruction,
-                    Instruction.Create(instruction.OpCode, boundNewField)
-                );
-            }
-        }
-
-        // 创建 getter
+        // 重写 getter, 读取原有后备字段
         property.GetMethod.Body = new MethodBody(property.GetMethod);
         property.GetMethod.Body.Emit(il =>
         {
             // this
             il.Emit(OpCodes.Ldarg_0);
-            // this.$PropertyName
-            il.Emit(OpCodes.Ldfld, boundNewField);
+            // this.<PropertyName>k__BackingField
+            il.Emit(OpCodes.Ldfld, boundBackingField);
             // Return
             il.Emit(OpCodes.Ret);
         });
 
-        // 创建 setter
+        // 重写 setter, 转发至 Helper.SetPropertyXxx(ref this.<PropertyName>k__BackingField, value)
         property.SetMethod.Body = new MethodBody(property.SetMethod);
         property.SetMethod.Body.Emit(il =>
         {
@@ -156,11 +117,11 @@ internal class ObservablePropertyWeaver
             il.Emit(OpCodes.Call, _classInfo.HelperPropertyGetMethod);
             // ref this
             il.Emit(OpCodes.Ldarg_0);
-            // ref this.field
-            il.Emit(OpCodes.Ldflda, boundNewField);
+            // ref this.<PropertyName>k__BackingField
+            il.Emit(OpCodes.Ldflda, boundBackingField);
             // value
             il.Emit(OpCodes.Ldarg_1);
-            // this.Helper.SetProperty(ref this.field, value)
+            // this.Helper.SetProperty(ref this.<PropertyName>k__BackingField, value)
             il.Emit(OpCodes.Callvirt, setPropertyMethod);
             // Return
             il.Emit(OpCodes.Ret);
@@ -171,81 +132,4 @@ internal class ObservablePropertyWeaver
         setMethod.ReturnType is RequiredModifierType requiredModifier
         && requiredModifier.ModifierType.FullName
             == "System.Runtime.CompilerServices.IsExternalInit";
-
-    private void MigrateCustomFieldAttributes(
-        FieldDefinition sourceField,
-        FieldDefinition targetField
-    )
-    {
-        if (sourceField.HasCustomAttributes is false)
-            return;
-
-        foreach (var attribute in sourceField.CustomAttributes)
-        {
-            var fullName = attribute.AttributeType.FullName;
-            if (
-                fullName
-                is "System.Runtime.CompilerServices.CompilerGeneratedAttribute"
-                    or "System.Diagnostics.DebuggerBrowsableAttribute"
-                    or "System.CodeDom.Compiler.GeneratedCodeAttribute"
-            )
-            {
-                continue;
-            }
-
-            var cloned = new CustomAttribute(
-                _context.ModuleDefinition.ImportReference(attribute.Constructor)
-            );
-            if (attribute.HasConstructorArguments)
-            {
-                foreach (var arg in attribute.ConstructorArguments)
-                    cloned.ConstructorArguments.Add(CloneAttributeArgument(arg));
-            }
-            if (attribute.HasFields)
-            {
-                foreach (var namedField in attribute.Fields)
-                {
-                    cloned.Fields.Add(
-                        new CustomAttributeNamedArgument(
-                            namedField.Name,
-                            CloneAttributeArgument(namedField.Argument)
-                        )
-                    );
-                }
-            }
-            if (attribute.HasProperties)
-            {
-                foreach (var namedProp in attribute.Properties)
-                {
-                    cloned.Properties.Add(
-                        new CustomAttributeNamedArgument(
-                            namedProp.Name,
-                            CloneAttributeArgument(namedProp.Argument)
-                        )
-                    );
-                }
-            }
-            targetField.CustomAttributes.Add(cloned);
-        }
-    }
-
-    private CustomAttributeArgument CloneAttributeArgument(CustomAttributeArgument argument)
-    {
-        var importedType = _context.ModuleDefinition.ImportReference(argument.Type);
-        if (argument.Value is TypeReference typeValue)
-        {
-            return new CustomAttributeArgument(
-                importedType,
-                _context.ModuleDefinition.ImportReference(typeValue)
-            );
-        }
-        if (argument.Value is CustomAttributeArgument[] nestedArgs)
-        {
-            return new CustomAttributeArgument(
-                importedType,
-                nestedArgs.Select(CloneAttributeArgument).ToArray()
-            );
-        }
-        return new CustomAttributeArgument(importedType, argument.Value);
-    }
 }

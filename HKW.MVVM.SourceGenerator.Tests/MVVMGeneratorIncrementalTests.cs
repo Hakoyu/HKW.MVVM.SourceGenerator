@@ -593,4 +593,104 @@ public sealed class MVVMGeneratorIncrementalTests
         overloadResult.AssertHasDiagnostic("HKWMVVM0005", DiagnosticSeverity.Error);
         overloadResult.AssertNoDiagnostic("HKWMVVM0016");
     }
+
+    [TestMethod]
+    public void EmptyObservableObjectSubclass_EmitsZeroGeneratedSources()
+    {
+        const string emptyVm = """
+            using CommunityToolkit.Mvvm.ComponentModel;
+
+            namespace SampleApp;
+
+            public partial class EmptyBaseViewModel : ObservableObject
+            {
+                public string RawName { get; set; } = string.Empty;
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([emptyVm], AdditionalReferences);
+        result.ThrowIfErrors();
+        Assert.IsEmpty(result.GetGeneratedSources());
+    }
+
+    [TestMethod]
+    public void Diagnostics_RelayCommandMethodCanExecuteAndAsyncOptions_ReportHKWMVVM0017AndHKWMVVM0018()
+    {
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using CommunityToolkit.Mvvm.Input;
+
+            namespace SampleApp;
+
+            public partial class AdvancedCommandDiagVm : ObservableObject
+            {
+                private int WrongReturnCanExecute() => 1;
+
+                private bool WrongArgCanExecute(string text) => text.Length > 0;
+
+                [RelayCommand(CanExecute = nameof(WrongReturnCanExecute))]
+                private void RunA() { }
+
+                [RelayCommand(CanExecute = nameof(WrongArgCanExecute))]
+                private void RunB(int number) { }
+
+                [RelayCommand(AllowConcurrentExecutions = true)]
+                private void SyncWithConcurrent() { }
+
+                [RelayCommand(FlowExceptionsToTaskScheduler = true)]
+                private void SyncWithFlowExceptions() { }
+
+                [RelayCommand(IncludeCancelCommand = true)]
+                private void SyncWithCancelCommand() { }
+
+                [RelayCommand]
+                private Task BadAsyncSignature(int a, string b) => Task.CompletedTask;
+
+                [RelayCommand(IncludeCancelCommand = true)]
+                private Task AsyncCancelWithoutTokenAsync() => Task.CompletedTask;
+
+                private bool InstanceCanExecute() => true;
+
+                [RelayCommand(CanExecute = nameof(InstanceCanExecute))]
+                private static void StaticCommandWithInstanceCanExecute() { }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        Assert.HasCount(3, result.GetDiagnostics("HKWMVVM0017"));
+        Assert.HasCount(3, result.GetDiagnostics("HKWMVVM0018"));
+        Assert.HasCount(1, result.GetDiagnostics("HKWMVVM0019"));
+        Assert.HasCount(1, result.GetDiagnostics("HKWMVVM0004"));
+    }
+
+    [TestMethod]
+    public void Diagnostics_ObservableAsPropertyNonDirectToProperty_ReportsHKWMVVM0011()
+    {
+        const string source = """
+            using System;
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using HKW.MVVM;
+            using HKW.MVVM.SourceGenerator;
+
+            namespace SampleApp;
+
+            public partial class FakeOaphWrapperVm : ObservableObject
+            {
+                [ObservableProperty]
+                public string Name { get; set; } = string.Empty;
+
+                private static Lazy<string> Wrap(ObservableAsPropertyHelper<string> helper) =>
+                    new(() => helper.Value);
+
+                [ObservableAsProperty]
+                public string BadWrapped =>
+                    Wrap(this.WhenAnyValue(x => x.Name).ToProperty(this, nameof(BadWrapped))).Value;
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        result.AssertHasDiagnostic("HKWMVVM0011", DiagnosticSeverity.Error);
+    }
 }

@@ -44,22 +44,25 @@ public sealed class MVVMGeneratorTests
     public void ObservableProperty_GeneratedFieldAttributesResolveAtRuntime()
     {
         var field = typeof(TestModel).GetField(
-            "$Name",
+            "<Name>k__BackingField",
             BindingFlags.Instance | BindingFlags.NonPublic
         );
         Assert.IsNotNull(field);
-
-        var generatedCode = field.GetCustomAttribute<GeneratedCodeAttribute>();
-        Assert.IsNotNull(generatedCode);
-        Assert.AreEqual("HKW.MVVM.SourceGenerator", generatedCode.Tool);
-        Assert.AreEqual(
-            typeof(NotifyPropertyChangeFromAttribute).Assembly.GetName().Version?.ToString(),
-            generatedCode.Version
+        Assert.IsNull(
+            typeof(TestModel).GetField("$Name", BindingFlags.Instance | BindingFlags.NonPublic)
         );
 
-        var debuggerBrowsable = field.GetCustomAttribute<DebuggerBrowsableAttribute>();
-        Assert.IsNotNull(debuggerBrowsable);
-        Assert.AreEqual(DebuggerBrowsableState.Never, debuggerBrowsable.State);
+        var generatedCodes = field.GetCustomAttributes<GeneratedCodeAttribute>().ToArray();
+        Assert.HasCount(1, generatedCodes);
+        Assert.AreEqual("HKW.MVVM.SourceGenerator", generatedCodes[0].Tool);
+        Assert.AreEqual(
+            typeof(NotifyPropertyChangeFromAttribute).Assembly.GetName().Version?.ToString(),
+            generatedCodes[0].Version
+        );
+
+        var debuggerBrowsables = field.GetCustomAttributes<DebuggerBrowsableAttribute>().ToArray();
+        Assert.HasCount(1, debuggerBrowsables);
+        Assert.AreEqual(DebuggerBrowsableState.Never, debuggerBrowsables[0].State);
     }
 
     [TestMethod]
@@ -256,10 +259,24 @@ public sealed class MVVMGeneratorTests
     }
 
     [TestMethod]
-    public void PlainNonWovenObservableObject_DoesNotBreakFodyWeaving()
+    public void PlainNonWovenObservableObject_DoesNotBreakFodyWeaving_AndEmitsNoHelperFieldsOrNestedTypes()
     {
         var plain = new PlainNonWovenObservableObject { RawValue = 123 };
         Assert.AreEqual(123, plain.RawValue);
+
+        var declaredFields = typeof(PlainNonWovenObservableObject).GetFields(
+            BindingFlags.Instance
+                | BindingFlags.NonPublic
+                | BindingFlags.Public
+                | BindingFlags.DeclaredOnly
+        );
+        Assert.HasCount(1, declaredFields);
+        Assert.AreEqual("<RawValue>k__BackingField", declaredFields[0].Name);
+
+        var nestedTypes = typeof(PlainNonWovenObservableObject).GetNestedTypes(
+            BindingFlags.Public | BindingFlags.NonPublic
+        );
+        Assert.IsEmpty(nestedTypes);
     }
 
     [TestMethod]
@@ -436,14 +453,14 @@ public sealed class MVVMGeneratorTests
     public void ObservableProperty_BackingFieldAttributesAndNotSerializedFlag_ArePreservedByFody()
     {
         var field = typeof(FieldAttributeTestModel).GetField(
-            "$SecretToken",
+            "<SecretToken>k__BackingField",
             BindingFlags.Instance | BindingFlags.NonPublic
         );
         Assert.IsNotNull(field);
 #pragma warning disable SYSLIB0050
         Assert.IsTrue(
             (field.Attributes & FieldAttributes.NotSerialized) != 0,
-            "Expected FieldAttributes.NotSerialized to be migrated to $SecretToken."
+            "Expected FieldAttributes.NotSerialized to be preserved on <SecretToken>k__BackingField."
         );
 #pragma warning restore SYSLIB0050
 
@@ -452,6 +469,73 @@ public sealed class MVVMGeneratorTests
         Assert.AreEqual("token-tag", marker.Tag);
         Assert.AreEqual(7, marker.Priority);
         Assert.AreEqual(typeof(IDisposable), marker.ExternalType);
+    }
+
+    [TestMethod]
+    public void ObservableAsProperty_SupportsGenericToPropertyParenthesesCommentsAndBlockGetter()
+    {
+        var model = new AdvancedOaphAndCommandViewModel { Keyword = "  hello  " };
+        Assert.AreEqual("HELLO", model.TrimmedUpperOaph);
+        Assert.AreEqual(5, model.LengthBlockOaph);
+
+        model.Keyword = "  mvvm ";
+        Assert.AreEqual("MVVM", model.TrimmedUpperOaph);
+        Assert.AreEqual(4, model.LengthBlockOaph);
+    }
+
+    [TestMethod]
+    public async Task RelayCommand_SupportsCancellationTokenCancelCommandOptionsAndMethodCanExecute()
+    {
+        var model = new AdvancedOaphAndCommandViewModel();
+        var methodCanExecuteChangedCount = 0;
+        var argCanExecuteChangedCount = 0;
+        model.ExecuteWithMethodCanExecuteCommand.CanExecuteChanged += (_, _) =>
+            methodCanExecuteChangedCount++;
+        model.ApplyNumberCommand.CanExecuteChanged += (_, _) => argCanExecuteChangedCount++;
+
+        Assert.IsFalse(model.ExecuteWithMethodCanExecuteCommand.CanExecute(null));
+        Assert.IsFalse(model.ApplyNumberCommand.CanExecute(5));
+
+        model.AllowAction = true;
+        Assert.AreEqual(1, methodCanExecuteChangedCount);
+        Assert.AreEqual(1, argCanExecuteChangedCount);
+        Assert.IsTrue(model.ExecuteWithMethodCanExecuteCommand.CanExecute(null));
+        Assert.IsTrue(model.ApplyNumberCommand.CanExecute(5));
+        Assert.IsFalse(model.ApplyNumberCommand.CanExecute(-1));
+
+        model.ExecuteWithMethodCanExecuteCommand.Execute(null);
+        Assert.AreEqual(1, model.SyncExecutedCount);
+
+        model.ApplyNumberCommand.Execute(12);
+        Assert.AreEqual(12, model.LastNumber);
+
+        // 验证带 CancellationToken 与 IncludeCancelCommand 的异步命令可被生成的 CancelCommand 取消
+        var started = new TaskCompletionSource();
+        model.DelayStartedSignal = started;
+        var runningTask = model.CancellableWorkCommand.ExecuteAsync("job-1");
+        await started.Task;
+        Assert.IsTrue(model.CancellableWorkCancelCommand.CanExecute(null));
+        model.CancellableWorkCancelCommand.Execute(null);
+        await Assert.ThrowsExactlyAsync<TaskCanceledException>(async () => await runningTask);
+        Assert.IsTrue(model.WasWorkCancelled);
+        Assert.AreEqual("job-1", model.LastWorkTag);
+
+        // 验证 AllowConcurrentExecutions = true 允许并发重入执行 (使用独立信号门控区分两次调用, 避免 AsyncRelayCommand 自动取消前一次调用的 token)
+        var firstEntered = new TaskCompletionSource();
+        var secondEntered = new TaskCompletionSource();
+        var releaseGate = new TaskCompletionSource();
+        model.ConcurrentFirstEntered = firstEntered;
+        model.ConcurrentSecondEntered = secondEntered;
+        model.ConcurrentGate = releaseGate;
+        var firstConcurrent = model.ConcurrentWorkCommand.ExecuteAsync(null);
+        await firstEntered.Task;
+        Assert.IsTrue(model.ConcurrentWorkCommand.CanExecute(null));
+        var secondConcurrent = model.ConcurrentWorkCommand.ExecuteAsync(null);
+        await secondEntered.Task;
+        Assert.AreEqual(2, model.MaxObservedConcurrency);
+        releaseGate.SetResult();
+        await Task.WhenAll(firstConcurrent, secondConcurrent);
+        Assert.AreEqual(2, model.ConcurrentCompletedCount);
     }
 
     [TestMethod]
@@ -711,4 +795,108 @@ public partial class ConcurrentInitViewModel : ObservableObject
 
     [RelayCommand]
     private void Ping() { }
+}
+
+public partial class AdvancedOaphAndCommandViewModel : ObservableObject
+{
+    [ObservableProperty]
+    public string Keyword { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(
+        nameof(ExecuteWithMethodCanExecuteCommand),
+        nameof(ApplyNumberCommand)
+    )]
+    public bool AllowAction { get; set; }
+
+    [ObservableAsProperty]
+    public string TrimmedUpperOaph =>
+        (
+            this.WhenAnyValue(x => x.Keyword)
+                .Select(static x => x.Trim().ToUpperInvariant())
+                .ToProperty<AdvancedOaphAndCommandViewModel, string>(this, nameof(TrimmedUpperOaph))
+        ).Value!; // 尾随注释与括号 + 显式泛型参数
+
+    [ObservableAsProperty]
+    public int LengthBlockOaph
+    {
+        get
+        {
+            return this.WhenAnyValue(x => x.Keyword)
+                .Select(static x => x.Trim().Length)
+                .ToProperty(this, nameof(LengthBlockOaph))
+                .Value;
+        }
+    }
+
+    public int SyncExecutedCount { get; private set; }
+    public int LastNumber { get; private set; }
+    public string? LastWorkTag { get; private set; }
+    public bool WasWorkCancelled { get; private set; }
+    public TaskCompletionSource? DelayStartedSignal { get; set; }
+    public TaskCompletionSource? ConcurrentFirstEntered { get; set; }
+    public TaskCompletionSource? ConcurrentSecondEntered { get; set; }
+    public TaskCompletionSource? ConcurrentGate { get; set; }
+    private int _activeConcurrency;
+    private int _maxObservedConcurrency;
+    private int _concurrentCompletedCount;
+    public int MaxObservedConcurrency => Volatile.Read(ref _maxObservedConcurrency);
+    public int ConcurrentCompletedCount => Volatile.Read(ref _concurrentCompletedCount);
+
+    private bool CanExecuteSync() => AllowAction;
+
+    private bool CanApplyNumber(int value) => AllowAction && value > 0;
+
+    [RelayCommand(CanExecute = nameof(CanExecuteSync))]
+    private void ExecuteWithMethodCanExecute() => SyncExecutedCount++;
+
+    [RelayCommand(CanExecute = nameof(CanApplyNumber))]
+    private void ApplyNumber(int value) => LastNumber = value;
+
+    [RelayCommand(IncludeCancelCommand = true)]
+    private async Task CancellableWorkAsync(string tag, CancellationToken cancellationToken)
+    {
+        LastWorkTag = tag;
+        DelayStartedSignal?.TrySetResult();
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            WasWorkCancelled = true;
+            throw;
+        }
+    }
+
+    [RelayCommand(AllowConcurrentExecutions = true, FlowExceptionsToTaskScheduler = true)]
+    private async Task ConcurrentWorkAsync()
+    {
+        var current = Interlocked.Increment(ref _activeConcurrency);
+        int snapshot;
+        do
+        {
+            snapshot = Volatile.Read(ref _maxObservedConcurrency);
+            if (current <= snapshot)
+                break;
+        } while (
+            Interlocked.CompareExchange(ref _maxObservedConcurrency, current, snapshot) != snapshot
+        );
+
+        if (current == 1)
+            ConcurrentFirstEntered?.TrySetResult();
+        else
+            ConcurrentSecondEntered?.TrySetResult();
+
+        try
+        {
+            if (ConcurrentGate is not null)
+                await ConcurrentGate.Task;
+            Interlocked.Increment(ref _concurrentCompletedCount);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeConcurrency);
+        }
+    }
 }

@@ -54,26 +54,26 @@
 [AttributeUsage(AttributeTargets.Property)]
 public sealed partial class NotifyPropertyChangeFromAttribute : Attribute
 {
-    ///<inheritdoc/>
+    /// <inheritdoc/>
     /// <param name="propertyName">属性名称</param>
     /// <param name="propertyNames">属性名称</param>
     public NotifyPropertyChangeFromAttribute(string propertyName, params string[] propertyNames)
     {
-        this.PropertyNames = [propertyName, .. propertyNames];
+        PropertyNames = [propertyName, .. propertyNames];
     }
 
-    ///<inheritdoc/>
-    /// <param name="CacheMode">启用缓存</param>
+    /// <inheritdoc/>
+    /// <param name="cacheMode">启用缓存</param>
     /// <param name="propertyName">属性名称</param>
     /// <param name="propertyNames">属性名称</param>
     public NotifyPropertyChangeFromAttribute(
-        NotifyPropertyChangeFromCacheMode CacheMode,
+        NotifyPropertyChangeFromCacheMode cacheMode,
         string propertyName,
         params string[] propertyNames
     )
     {
-        this.PropertyNames = [propertyName, .. propertyNames];
-        this.CacheMode = CacheMode;
+        PropertyNames = [propertyName, .. propertyNames];
+        CacheMode = cacheMode;
     }
 
     /// <summary>

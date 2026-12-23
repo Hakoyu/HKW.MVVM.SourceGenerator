@@ -1,5 +1,7 @@
 ﻿using HKW.SourceGeneratorUtils;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace HKW.MVVM.SourceGenerator;
 
@@ -21,9 +23,7 @@ internal sealed class ObservableAsPropertyGenerator
     private void Execute()
     {
         foreach (var property in _classInfo.PropertyByName.Values)
-        {
             AnalyzeProperty(property);
-        }
     }
 
     private void AnalyzeProperty(IPropertySymbol propertySymbol)
@@ -33,6 +33,7 @@ internal sealed class ObservableAsPropertyGenerator
             is not AttributeData att
         )
             return;
+
         // 如果有 Set 方法则报告诊断
         if (propertySymbol.SetMethod is not null)
         {
@@ -43,10 +44,8 @@ internal sealed class ObservableAsPropertyGenerator
             );
             return;
         }
-        if (propertySymbol.TryGetGetMethodContent(out var getMethod) is false)
-            return;
-        // 如果不是 ToProperty 方法则取消
-        if (getMethod.Contains(".ToProperty(") is false)
+
+        if (TryExtractToPropertyExpression(propertySymbol, out var toPropertyExpression) is false)
         {
             _classInfo.ReportDiagnostic(
                 MVVMDescriptors.ObservableAsPropertyStructuralError,
@@ -54,22 +53,8 @@ internal sealed class ObservableAsPropertyGenerator
             );
             return;
         }
-        if (getMethod.EndsWith(".Value;", StringComparison.Ordinal))
-        {
-            getMethod = getMethod.Substring(0, getMethod.Length - 7) + ";";
-        }
-        else if (getMethod.EndsWith(".Value!;", StringComparison.Ordinal))
-        {
-            getMethod = getMethod.Substring(0, getMethod.Length - 8) + ";";
-        }
-        else
-        {
-            _classInfo.ReportDiagnostic(
-                MVVMDescriptors.ObservableAsPropertyStructuralError,
-                att.GetSafeLocation()
-            );
-            return;
-        }
+
+        var initializeBody = $"return {toPropertyExpression};";
         var propertyTypeName = propertySymbol.Type.GetGlobalFullName(includeNullability: true);
         var oaphType = $"global::HKW.MVVM.ObservableAsPropertyHelper<{propertyTypeName}>";
         var oaphInitializeMethodName = $"Initialize{propertySymbol.Name}OAPH";
@@ -89,11 +74,121 @@ internal sealed class ObservableAsPropertyGenerator
             MVVMGeneratedMemberModel.CreateMethod(
                 oaphType,
                 oaphInitializeMethodName,
-                new EquatableArray<string>(getMethod.SplitLine())
+                new EquatableArray<string>(initializeBody.SplitLine())
             )
         );
         _classInfo.InitializeMembers.Add(
             $"{field} = {ClassInfo.SourceName}.{oaphInitializeMethodName}();"
         );
+    }
+
+    /// <summary>
+    /// 基于 Roslyn 语法树解析属性返回值表达式, 提取 <c>.Value</c> 之前的 <c>ToProperty(...)</c> 表达式
+    /// </summary>
+    private static bool TryExtractToPropertyExpression(
+        IPropertySymbol propertySymbol,
+        out string toPropertyExpression
+    )
+    {
+        toPropertyExpression = string.Empty;
+        var getMethod = propertySymbol.GetMethod;
+        if (getMethod is null)
+            return false;
+
+        var returnExpression = ExtractReturnExpression(getMethod)
+            ?? (
+                getMethod.PartialImplementationPart is not null
+                    ? ExtractReturnExpression(getMethod.PartialImplementationPart)
+                    : null
+            );
+        if (returnExpression is null)
+            return false;
+
+        var unwrapped = UnwrapParenthesesAndNullForgiving(returnExpression);
+        if (
+            unwrapped is not MemberAccessExpressionSyntax memberAccess
+            || memberAccess.IsKind(SyntaxKind.SimpleMemberAccessExpression) is false
+            || memberAccess.Name.Identifier.ValueText != "Value"
+        )
+        {
+            return false;
+        }
+
+        // 仅保留直接输出 ObservableAsPropertyHelper 的末端调用链 (顶层方法名须为 ToProperty), 防止任何返回 .Value 的普通对象仅因内部子表达式碰巧含 ToProperty 而通过
+        var targetExpression = memberAccess.Expression;
+        if (IsDirectToPropertyInvocation(targetExpression) is false)
+            return false;
+
+        // 保留多行链式换行的原始结构, 仅裁剪首尾空白与注释
+        toPropertyExpression = targetExpression.ToString().Trim();
+        return toPropertyExpression.Length > 0;
+    }
+
+    private static ExpressionSyntax? ExtractReturnExpression(IMethodSymbol getMethod)
+    {
+        if (getMethod.DeclaringSyntaxReferences.IsDefaultOrEmpty)
+            return null;
+
+        foreach (var syntaxRef in getMethod.DeclaringSyntaxReferences)
+        {
+            var syntax = syntaxRef.GetSyntax();
+            if (syntax is AccessorDeclarationSyntax accessor)
+            {
+                if (accessor.ExpressionBody is not null)
+                    return accessor.ExpressionBody.Expression;
+                if (
+                    accessor.Body is { Statements.Count: 1 } body
+                    && body.Statements[0] is ReturnStatementSyntax { Expression: { } expr }
+                )
+                    return expr;
+            }
+            else if (syntax is ArrowExpressionClauseSyntax arrow)
+            {
+                return arrow.Expression;
+            }
+            else if (syntax is PropertyDeclarationSyntax { ExpressionBody: { } propArrow })
+            {
+                return propArrow.Expression;
+            }
+        }
+        return null;
+    }
+
+    private static ExpressionSyntax UnwrapParenthesesAndNullForgiving(ExpressionSyntax expression)
+    {
+        var current = expression;
+        while (true)
+        {
+            if (current is ParenthesizedExpressionSyntax parenthesized)
+            {
+                current = parenthesized.Expression;
+                continue;
+            }
+            if (
+                current is PostfixUnaryExpressionSyntax postfix
+                && postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression)
+            )
+            {
+                current = postfix.Operand;
+                continue;
+            }
+            return current;
+        }
+    }
+
+    private static bool IsDirectToPropertyInvocation(ExpressionSyntax expression)
+    {
+        var current = UnwrapParenthesesAndNullForgiving(expression);
+        if (current is not InvocationExpressionSyntax invocation)
+            return false;
+
+        var invokedName = invocation.Expression switch
+        {
+            SimpleNameSyntax simple => simple.Identifier.ValueText,
+            MemberAccessExpressionSyntax memberAccess => memberAccess.Name.Identifier.ValueText,
+            MemberBindingExpressionSyntax memberBinding => memberBinding.Name.Identifier.ValueText,
+            _ => string.Empty,
+        };
+        return invokedName == "ToProperty";
     }
 }

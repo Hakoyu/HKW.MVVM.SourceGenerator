@@ -14,11 +14,13 @@ internal sealed class ClassInfo
 
     public ClassInfo(
         string assemblyName,
+        Compilation compilation,
         ClassDeclarationSyntax declarationSyntax,
         INamedTypeSymbol classSymbol
     )
     {
         AssemblyName = assemblyName;
+        Compilation = compilation;
         DeclarationSyntax = declarationSyntax;
         ClassSymbol = classSymbol;
         Name = classSymbol.Name;
@@ -30,6 +32,14 @@ internal sealed class ClassInfo
             if (member is IMethodSymbol methodSymbol)
             {
                 Methods.Add(methodSymbol);
+                if (methodSymbol.MethodKind is MethodKind.Ordinary)
+                {
+                    if (
+                        AllMethodsByName.TryGetValue(methodSymbol.Name, out var methodList) is false
+                    )
+                        methodList = AllMethodsByName[methodSymbol.Name] = [];
+                    methodList.Add(methodSymbol);
+                }
             }
             else if (member is IPropertySymbol propertySymbol)
             {
@@ -38,7 +48,7 @@ internal sealed class ClassInfo
             }
         }
 
-        // 分析基类声明的可见实例属性, 供 NotifyPropertyChangeFrom 与 RelayCommand.CanExecute 解析
+        // 分析基类声明的可见成员, 供 NotifyPropertyChangeFrom 与 RelayCommand.CanExecute 解析
         var hasSameNameBaseType = false;
         for (
             var baseType = classSymbol.BaseType;
@@ -60,6 +70,21 @@ internal sealed class ClassInfo
                 {
                     AllPropertyByName.Add(baseProperty.Name, baseProperty);
                 }
+                else if (
+                    member is IMethodSymbol { MethodKind: MethodKind.Ordinary } baseMethod
+                    && baseMethod.DeclaredAccessibility != Accessibility.Private
+                    && (
+                        baseMethod.DeclaredAccessibility != Accessibility.Internal
+                            && baseMethod.DeclaredAccessibility
+                                != Accessibility.ProtectedAndInternal
+                        || baseMethod.IsAccessibleFromAssembly(compilation)
+                    )
+                )
+                {
+                    if (AllMethodsByName.TryGetValue(baseMethod.Name, out var methodList) is false)
+                        methodList = AllMethodsByName[baseMethod.Name] = [];
+                    methodList.Add(baseMethod);
+                }
             }
         }
 
@@ -71,16 +96,21 @@ internal sealed class ClassInfo
     }
 
     public string AssemblyName { get; }
+    public Compilation Compilation { get; }
     public string? Namespace { get; }
     public string Name { get; }
     public string TypeName => $"{Name}{DeclarationSyntax.TypeParameterList}";
     public string FullTypeName => ClassSymbol.GetGlobalFullName(includeNullability: false);
     public bool HasSameNameBaseType { get; }
     public List<IMethodSymbol> Methods { get; } = [];
+    public Dictionary<string, List<IMethodSymbol>> AllMethodsByName { get; } =
+        new(StringComparer.Ordinal);
     public Dictionary<string, IPropertySymbol> PropertyByName { get; } = [];
     public Dictionary<string, IPropertySymbol> AllPropertyByName { get; } = [];
     public HashSet<string> NotifiedPropertyNames { get; } = new(StringComparer.Ordinal);
     public HashSet<string> GeneratedCommandPropertyNames { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> CommandFieldByPropertyName { get; } =
+        new(StringComparer.Ordinal);
     public List<string> ComputedPropertyTopologicalOrder { get; private set; } = [];
     private readonly Dictionary<string, int> _computedMethodRankByAction = new(
         StringComparer.Ordinal
@@ -195,9 +225,15 @@ internal sealed class ClassInfo
     /// </summary>
     public MVVMClassModel ToModel()
     {
-        EmitHelperAccessors();
         EmitBasePropertyOverrides();
-        var (compilationUnitUsings, namespaceUsings) = CollectScopedUsings();
+        var shouldEmitSource =
+            Members.Count > 0 || HelperMembers.Count > 0 || InitializeMembers.Count > 0;
+        if (shouldEmitSource)
+            EmitHelperAccessors();
+
+        var (compilationUnitUsings, namespaceUsings) = shouldEmitSource
+            ? CollectScopedUsings()
+            : (string.Empty, string.Empty);
         var changingArgs = ChangingArgNames
             .OrderBy(static x => x, StringComparer.Ordinal)
             .ToArray();
@@ -205,7 +241,9 @@ internal sealed class ClassInfo
         return new MVVMClassModel(
             HintName: ClassSymbol.GetSafeHintName(),
             Namespace: Namespace,
-            ContainingTypes: ContainingTypeInfo.FromSymbol(ClassSymbol),
+            ContainingTypes: shouldEmitSource
+                ? ContainingTypeInfo.FromSymbol(ClassSymbol)
+                : EquatableArray<ContainingTypeInfo>.Empty,
             TypeName: TypeName,
             FullTypeName: FullTypeName,
             Accessibility: ClassSymbol.DeclaredAccessibility,
@@ -213,11 +251,13 @@ internal sealed class ClassInfo
             HasSameNameBaseType: HasSameNameBaseType,
             CompilationUnitUsings: compilationUnitUsings,
             NamespaceUsings: namespaceUsings,
-            ConstraintClauses: ClassSymbol.GetAllConstraintClauses(),
+            ConstraintClauses: shouldEmitSource
+                ? ClassSymbol.GetAllConstraintClauses()
+                : string.Empty,
             HelperFieldName: HelperFieldName,
             HelperSyncRootName: HelperSyncRootName,
             HelperObjectName: HelperObjectName,
-            ShouldEmitSource: true,
+            ShouldEmitSource: shouldEmitSource,
             Members: new EquatableArray<MVVMGeneratedMemberModel>(Members),
             HelperMembers: new EquatableArray<MVVMGeneratedMemberModel>(HelperMembers),
             InitializeMembers: new EquatableArray<string>(InitializeMembers),

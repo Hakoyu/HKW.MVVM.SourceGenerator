@@ -196,6 +196,20 @@ internal sealed class WeaverContext
 
     public void AddGeneratedCodeAttribute(FieldDefinition field)
     {
+        // 移除编译器可能预先附加的同名特性, 避免重复添加 GeneratedCodeAttribute 或 DebuggerBrowsableAttribute
+        for (var i = field.CustomAttributes.Count - 1; i >= 0; i--)
+        {
+            var fullName = field.CustomAttributes[i].AttributeType.FullName;
+            if (
+                fullName
+                is "System.CodeDom.Compiler.GeneratedCodeAttribute"
+                    or "System.Diagnostics.DebuggerBrowsableAttribute"
+            )
+            {
+                field.CustomAttributes.RemoveAt(i);
+            }
+        }
+
         var generatedCodeAttribute = new CustomAttribute(_generatedCodeConstructor);
         generatedCodeAttribute.ConstructorArguments.Add(
             new CustomAttributeArgument(

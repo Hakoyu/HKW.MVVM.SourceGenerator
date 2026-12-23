@@ -138,16 +138,21 @@ public sealed class MVVMGenerator : IIncrementalGenerator
         var assemblyName = ChangeArgsCache.SanitizeAssemblyName(
             syntaxContext.SemanticModel.Compilation.AssemblyName
         );
-        var classInfo = new ClassInfo(assemblyName, declaredClass, classSymbol);
+        var classInfo = new ClassInfo(
+            assemblyName,
+            syntaxContext.SemanticModel.Compilation,
+            declaredClass,
+            classSymbol
+        );
 
         // 两阶段执行: 先分析并收集所有依赖与回调边, 再统一生成方法体
         var notifyPropertyChangeFromGenerator = new NotifyPropertyChangeFromGenerator(classInfo);
         var notifyInfos = notifyPropertyChangeFromGenerator.Analyze();
         RelayCommandGenerator.Generate(classInfo);
+        NotifyCanExecuteChangedForGenerator.Generate(classInfo);
         notifyPropertyChangeFromGenerator.Emit(notifyInfos);
         ObservablePropertyGenerator.Generate(classInfo);
         ObservableAsPropertyGenerator.Generate(classInfo);
-        NotifyCanExecuteChangedForGenerator.Generate(classInfo);
 
         return classInfo.ToModel();
     }

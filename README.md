@@ -10,7 +10,7 @@ MVVM：
 
 - 使用 `[ObservableProperty]` 为可写属性生成属性变更通知逻辑。
 - 使用 `[NotifyPropertyChangeFrom]` 将一个或多个属性的变更传播到只读计算属性，并支持缓存计算结果。
-- 使用 `[RelayCommand]` 生成同步或异步命令属性，支持 `CanExecute` 和一个命令参数。
+- 使用 `[RelayCommand]` 生成同步或异步命令属性，支持属性/方法型 `CanExecute`（含 `[NotifyCanExecuteChangedFor]` 联动）、命令参数、异步 `CancellationToken`、`IncludeCancelCommand` 与并发选项。
 - 使用 `[ObservableAsProperty]` 将 `HKW.MVVM` 的 `ObservableAsPropertyHelper<T>` 暴露为只读属性。
 
 依赖注入：
@@ -22,6 +22,7 @@ MVVM：
 - 使用 `[DIProperty]` 标记需要属性注入的属性，支持 `init` 访问器。
 - 使用 `[DIMethod]` 标记对象构建与属性注入完成后自动执行的方法，支持方法参数注入和 `Order` 排序。
 - 自动识别构造函数参数中的 `Lazy<T>` 和 `IEnumerable<T>`，分别映射为延迟解析和多实现解析。
+- 支持使用 `[DIConfiguration(StrictValidation = true)]` 开启编译期严格依赖完整性校验（`HKWDI0013`）。
 
 ## 安装
 
@@ -95,20 +96,17 @@ public partial class UserViewModel
             () => new RelayCommand(Save, () => IsNameValid)
         );
 
-    // 此字段由 Fody 生成, 用户无法使用
-    private string $Name = string.Empty;
-
-    // Fody 对 IL 进行重编织, 将 get 和 set 重定向到 $PropertyName 字段上
+    // Fody 直接复用编译器生成的自动属性后备字段 <Name>k__BackingField, 将 setter 重定向至 Helper
     [ObservableProperty]
     public string Name
     {
         get
         {
-            return $Name;
+            return <Name>k__BackingField;
         }
         set
         {
-            UserViewModelObservableHelper.SetPropertyName(ref $Name, value);
+            UserViewModelObservableHelper.SetPropertyName(ref <Name>k__BackingField, value);
         }
     }
     partial void OnNameChanging(string oldValue, string newValue, ref bool cancel);
@@ -166,7 +164,7 @@ public partial class UserViewModel
 
 ## 属性变更通知
 
-`[ObservableProperty]` 应用于自动实现属性（必须同时具有 `get` 与非 `init` 的 `set`，且原后备字段上的 `[field: ...]` 自定义特性与 `[field: NonSerialized]` 标志会在 Fody 编织时自动迁移至新后备字段）。对于下面的输入：
+`[ObservableProperty]` 应用于自动实现属性（必须同时具有 `get` 与非 `init` 的 `set`，Fody 会直接复用原自动属性后备字段 `<PropertyName>k__BackingField`，天然保留其上的 `[field: ...]` 自定义特性、`[field: NonSerialized]` 标志与所有构造函数初始化指令）。对于下面的输入：
 
 ```csharp
 [ObservableProperty]
@@ -204,18 +202,16 @@ partial void OnAgeChanged(int oldValue, int newValue);
 Fody 随后把原属性重写为等价的调用：
 
 ```csharp
-private int $Age;
-
 [ObservableProperty]
 public int Age
 {
     get
     {
-        return $Age;
+        return <Age>k__BackingField;
     }
     set
     {
-        UserViewModelObservableHelper.SetPropertyAge(ref $Age, value);
+        UserViewModelObservableHelper.SetPropertyAge(ref <Age>k__BackingField, value);
     }
 }
 ```
@@ -356,6 +352,12 @@ public AsyncRelayCommand RefreshCommand => LazyInitializer.EnsureInitialized(
 );
 ```
 
+此外，`[RelayCommand]` 还支持：
+
+- **异步 `CancellationToken` 与取消命令**：异步 `Task` 方法可声明 `(CancellationToken)` 或 `(T, CancellationToken)` 参数；指定 `IncludeCancelCommand = true` 时额外生成 `ICommand {Name}CancelCommand` 属性（若方法未接收 `CancellationToken` 参数则报告 `HKWMVVM0019`）。
+- **异步执行选项**：支持在异步命令上设置 `AllowConcurrentExecutions = true` 与 `FlowExceptionsToTaskScheduler = true`（若用于同步 `void` 方法则报告 `HKWMVVM0018`）。
+- **方法型 `CanExecute` 与 `[NotifyCanExecuteChangedFor]`**：`CanExecute` 除了指向可观察属性外，也可指向返回 `bool` 的无参或同参方法（签名不匹配时报告 `HKWMVVM0017`），并可在关联可观察属性上通过 `[NotifyCanExecuteChangedFor(nameof(XxxCommand))]` 自动触发 `NotifyCanExecuteChanged()`。
+
 ## 响应式计算属性
 
 `[ObservableAsProperty]` 适用于只读属性。属性表达式必须创建 `ObservableAsPropertyHelper<T>`，并以 `.Value` 结尾。下面的输入：
@@ -481,6 +483,8 @@ using var provider = new AppServices().BuildServiceProvider(
 
 `ValidateScopes` 禁止从根 Provider 解析 Scoped 服务，也会阻止 Singleton 直接或间接捕获 Scoped 服务。`ValidateOnBuild` 在创建 Provider 时验证生成器静态已知的依赖图，并聚合错误，但不会实例化服务或执行用户工厂。无法静态分析的工厂依赖仍在实际解析时验证。
 
+若希望在**编译期**直接拦截漏注册的单值必需依赖，可在配置类上标注 `[DIConfiguration(StrictValidation = true)]`（未注册的非内建、非 `IEnumerable<T>` 依赖将报告 `HKWDI0013`，`Configure` 内显式调用的 `services.Add*<T>(...)` 会自动纳入已知服务集合）。
+
 无参数的 `Register*` 方法只是编译期标记，本身不执行任何操作。生成器只收集 `Configure(IServiceCollection)` 方法中的直接 `Register*` 调用。标准 `AddTransient`、`AddScoped` 和 `AddSingleton` 工厂由 `Build(IServiceCollection)` 在运行时收集，生成器不分析其 lambda 或依赖关系，因此它们不进入 `ValidateOnBuild` 的静态依赖图；相关错误会在实际解析服务时暴露。
 
 自定义泛型方法可以使用 `[DICustomServiceRegistrar]` 指定需要注册的泛型参数。生成器会分析该方法在 `Configure` 中的闭合泛型调用，并按指定参数生成瞬态注册；方法体仍会在 `Configure` 执行时正常运行：
@@ -537,8 +541,8 @@ private void RegisterMVVM<TViewModel, TCache>()
 
 ### 构造函数选择
 
-- 实现类型只有一个实例构造函数时，直接使用它。
-- 有多个实例构造函数时，必须且只能有一个标注 `[DIConstructor]`。
+- 未标注 `[DIConstructor]` 时，自动筛选对当前程序集可见（`public`、`internal` 或 `protected internal`）的实例构造函数；若唯一可见则直接选用（忽略 `private` / `protected` 辅助构造函数）。
+- 存在多个可见实例构造函数时，必须且只能有一个标注 `[DIConstructor]`。
 - 选中的构造函数必须是 `public`、`internal` 或 `protected internal`。
 
 ```csharp
@@ -567,8 +571,8 @@ public sealed class Greeter
 ```
 
 - 只扫描实现类型及其在**当前程序集**内声明的基类；引用其他程序集的基类会被忽略。
-- 属性必须具有 `public`、`internal` 或 `protected internal` 的 setter（含 `init`），否则报告 `HKWDI002` 并跳过该服务的整个注册。
-- 派生类 `override` 基类已标注 `[DIProperty]` 的虚属性时，仅在对象初始化器中赋值一次；派生类使用 `new` 隐藏基类已标注 `[DIProperty]` 的普通可写属性时，基类属性会在对象构建后通过基类强转赋值（若被隐藏的基类属性为 `init` 访问器，则报告 `HKWDI002`）。
+- 属性必须具有 `public`、`internal` 或 `protected internal` 的 setter（含 `init`），否则报告 `HKWDI0002` 并跳过该服务的整个注册。
+- 派生类 `override` 基类已标注 `[DIProperty]` 的虚属性时，仅在对象初始化器中赋值一次；派生类使用 `new` 隐藏基类已标注 `[DIProperty]` 的普通可写属性时，基类属性会在对象构建后通过基类强转赋值（若被隐藏的基类属性为 `init` 访问器，则报告 `HKWDI0002`）。
 - 不支持静态属性和索引器。
 
 ### 方法注入
@@ -587,10 +591,10 @@ public sealed class Greeter
 ```
 
 - 只扫描实现类型及其在**当前程序集**内声明的基类，按基类到派生类的顺序收集。
-- 方法必须是非静态、非泛型、返回 `void`、可访问性不低于 `internal`，且参数不能包含 `ref`、`out` 或 `in`，否则报告 `HKWDI012` 并跳过该服务的注册。
+- 方法必须是非静态、非泛型、返回 `void`、可访问性不低于 `internal`，且参数不能包含 `ref`、`out` 或 `in`，否则报告 `HKWDI0012` 并跳过该服务的注册。
 - 同一个类型可以标记多个方法，默认按声明顺序执行；使用 `[DIMethod(Order = -1)]` 或 `[DIMethod(-1)]` 指定执行顺序，`Order` 越小越先执行，相同时基类先于派生类。
 - 派生类重写已标记的虚方法时，同一虚方法槽位只调用一次；若重写方法再次标注 `[DIMethod]`，则以新的 `Order` 参与排序。
-- 方法参数同样参与编译期循环依赖（`HKWDI010`）、Singleton 捕获 Scoped 服务（`HKWDI011`）检测，以及轻量 Provider 的 `ValidateOnBuild` 静态验证。
+- 方法参数同样参与编译期循环依赖（`HKWDI0010`）、Singleton 捕获 Scoped 服务（`HKWDI0011`）检测，以及轻量 Provider 的 `ValidateOnBuild` 静态验证。
 
 ### 参数解析
 
@@ -608,11 +612,11 @@ public sealed class Greeter
 
 MVVM：
 
-- 目标类必须继承 `CommunityToolkit.Mvvm.ComponentModel.ObservableObject`，并声明为 `partial`（若为嵌套类，其外层容器类型也须为 `partial`）。
+- 目标类必须继承 `CommunityToolkit.Mvvm.ComponentModel.ObservableObject`，并声明为 `partial`（若为嵌套类，其外层容器类型也须为 `partial`；若类内没有任何需要源生成的 MVVM 成员，则不会生成冗余分部代码或嵌套 Helper）。
 - `[ObservableProperty]` 只能用于自动实现属性（同时具备无自定义方法体的 `get` 与非 `init` 的 `set`）。
 - `[NotifyPropertyChangeFrom]` 和 `[ObservableAsProperty]` 只能用于只读属性，且 `[NotifyPropertyChangeFrom]` 不能形成循环通知依赖。
-- `[RelayCommand]` 标注的方法返回类型只能是 `void` 或非泛型 `Task`，最多只能有一个参数，方法名若以 `Async` 结尾会自动剥离 `Async` 后缀再拼接 `Command`（且同一类内生成的命令属性名不能重复）；`CanExecute` 需指向当前类或基类中的可观察属性。
-- 使用 `[ObservableAsProperty]` 时需要引用 `HKW.MVVM`，且属性表达式必须包含 `.ToProperty(...)` 并以 `.Value` 或 `.Value!` 结束。
+- `[RelayCommand]` 标注的方法返回类型只能是 `void` 或非泛型 `Task`；同步方法最多 1 个参数，异步方法支持 `()`、`(CancellationToken)`、`(T)` 或 `(T, CancellationToken)`；方法名若以 `Async` 结尾会自动剥离 `Async` 后缀再拼接 `Command`（且同一类内生成的命令属性名不能重复）；`CanExecute` 需指向当前类或基类中的可观察属性或签名兼容的 `bool` 方法。
+- 使用 `[ObservableAsProperty]` 时需要引用 `HKW.MVVM`，属性返回值表达式基于语法树解析，必须调用 `ToProperty(...)` 并访问 `.Value`。
 - 必须移除 `CommunityToolkit.Mvvm` 自带的源生成器，否则可能产生重复成员或编译冲突。
 
 依赖注入：

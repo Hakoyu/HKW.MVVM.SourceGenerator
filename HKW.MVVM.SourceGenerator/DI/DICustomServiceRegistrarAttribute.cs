@@ -35,25 +35,25 @@ public sealed class DICustomServiceRegistrarAttribute : Attribute
     /// <summary>
     /// 将指定泛型参数注册为瞬态服务
     /// </summary>
-    /// <param name="GenericNames">泛型参数名称</param>
-    public DICustomServiceRegistrarAttribute(params string[] GenericNames)
+    /// <param name="genericNames">泛型参数名称</param>
+    public DICustomServiceRegistrarAttribute(params string[] genericNames)
     {
-        this.GenericNames = GenericNames;
-        this.Registrations = Array.Empty<DIServiceRegistration>();
+        GenericNames = genericNames;
+        Registrations = Array.Empty<DIServiceRegistration>();
     }
 
     /// <summary>
     /// 为每个泛型参数指定注册方式
     /// </summary>
-    /// <param name="GenericNames">泛型参数名称</param>
-    /// <param name="Registrations">泛型参数名称与注册方式</param>
+    /// <param name="genericNames">泛型参数名称</param>
+    /// <param name="registrations">泛型参数名称与注册方式</param>
     public DICustomServiceRegistrarAttribute(
-        string[] GenericNames,
-        DIServiceRegistration[] Registrations
+        string[] genericNames,
+        DIServiceRegistration[] registrations
     )
     {
-        this.GenericNames = GenericNames;
-        this.Registrations = Registrations;
+        GenericNames = genericNames;
+        Registrations = registrations;
     }
 
     /// <summary>

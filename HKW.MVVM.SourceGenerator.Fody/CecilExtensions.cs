@@ -1,72 +1,36 @@
-﻿// Copyright (c) 2023 .NET Foundation and Contributors. All rights reserved.
-// Licensed to the .NET Foundation under one or more agreements.
-// The .NET Foundation licenses this file to you under the MIT license.
-// See the LICENSE file in the project root for full license information.
-
-using Mono.Cecil;
+﻿using Mono.Cecil;
 using Mono.Cecil.Cil;
 
 namespace HKW.MVVM.SourceGenerator.Fody;
 
 /// <summary>
-/// Mono.Cecil extension methods.
+/// Mono.Cecil 扩展方法
 /// </summary>
 public static class CecilExtensions
 {
     /// <summary>
-    /// Emits the specified il.
+    /// 向方法体写入 IL 指令
     /// </summary>
-    /// <param name="body">The body.</param>
-    /// <param name="il">The il.</param>
+    /// <param name="body">目标方法体</param>
+    /// <param name="il">IL 指令编写委托</param>
     public static void Emit(this MethodBody body, Action<ILProcessor> il)
     {
         if (body is null)
-        {
             throw new ArgumentNullException(nameof(body));
-        }
 
         if (il is null)
-        {
             throw new ArgumentNullException(nameof(il));
-        }
 
         il(body.GetILProcessor());
     }
 
     /// <summary>
-    /// Makes the method generic.
+    /// 判断指定类型是否继承或实现了目标基类型
     /// </summary>
-    /// <param name="method">The method.</param>
-    /// <param name="genericArguments">The generic arguments.</param>
-    /// <returns>A generic method with generic typed arguments.</returns>
-    public static GenericInstanceMethod MakeGenericMethod(
-        this MethodReference method,
-        params TypeReference[] genericArguments
-    )
-    {
-        if (genericArguments is null)
-        {
-            throw new ArgumentNullException(nameof(genericArguments));
-        }
-
-        var result = new GenericInstanceMethod(method);
-        foreach (var argument in genericArguments)
-        {
-            result.GenericArguments.Add(argument);
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Determines whether [is assignable from] [the specified type].
-    /// </summary>
-    /// <param name="baseType">Type of the base.</param>
-    /// <param name="type">The type.</param>
-    /// <param name="logger">The logger.</param>
-    /// <returns>
-    ///   <c>true</c> if [is assignable from] [the specified type]; otherwise, <c>false</c>.
-    /// </returns>
+    /// <param name="baseType">目标基类型</param>
+    /// <param name="type">待检查的类型</param>
+    /// <param name="logger">可选日志回调</param>
+    /// <returns>若可赋值则返回 <see langword="true"/>, 否则返回 <see langword="false"/></returns>
     public static bool IsAssignableFrom(
         this TypeReference baseType,
         TypeReference type,
@@ -74,27 +38,26 @@ public static class CecilExtensions
     )
     {
         if (baseType is null)
-        {
             throw new ArgumentNullException(nameof(baseType));
-        }
 
         if (type is null)
-        {
             throw new ArgumentNullException(nameof(type));
-        }
 
-        return baseType.Resolve().IsAssignableFrom(type.Resolve(), logger);
+        var resolvedBase = baseType.Resolve();
+        var resolvedType = type.Resolve();
+        if (resolvedBase is null || resolvedType is null)
+            return false;
+
+        return resolvedBase.IsAssignableFrom(resolvedType, logger);
     }
 
     /// <summary>
-    /// Determines whether [is assignable from] [the specified type].
+    /// 判断指定类型定义是否继承或实现了目标基类型定义
     /// </summary>
-    /// <param name="baseType">Type of the base.</param>
-    /// <param name="type">The type.</param>
-    /// <param name="logger">The logger.</param>
-    /// <returns>
-    ///   <c>true</c> if [is assignable from] [the specified type]; otherwise, <c>false</c>.
-    /// </returns>
+    /// <param name="baseType">目标基类型定义</param>
+    /// <param name="type">待检查的类型定义</param>
+    /// <param name="logger">可选日志回调</param>
+    /// <returns>若可赋值则返回 <see langword="true"/>, 否则返回 <see langword="false"/></returns>
     public static bool IsAssignableFrom(
         this TypeDefinition baseType,
         TypeDefinition type,
@@ -102,33 +65,45 @@ public static class CecilExtensions
     )
     {
         if (baseType is null)
-        {
             throw new ArgumentNullException(nameof(baseType));
+
+        if (type is null)
+            return false;
+
+        // 目标不是接口时仅沿单继承基类链向上回溯, 避免展开无关接口图及触发未引用程序集解析失败
+        if (baseType.IsInterface is false)
+        {
+            for (var current = type; current is not null; current = current.BaseType?.Resolve())
+            {
+                logger?.Invoke(current.FullName);
+                if (baseType.FullName == current.FullName)
+                    return true;
+            }
+            return false;
         }
 
-        logger ??= _ => { };
-
         var queue = new Queue<TypeDefinition>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
         queue.Enqueue(type);
 
         while (queue.Count > 0)
         {
             var current = queue.Dequeue();
-            logger(current.FullName);
+            if (visited.Add(current.FullName) is false)
+                continue;
+
+            logger?.Invoke(current.FullName);
 
             if (baseType.FullName == current.FullName)
-            {
                 return true;
-            }
 
-            if (current.BaseType is not null)
-            {
-                queue.Enqueue(current.BaseType.Resolve());
-            }
+            if (current.BaseType?.Resolve() is { } resolvedBase)
+                queue.Enqueue(resolvedBase);
 
             foreach (var @interface in current.Interfaces)
             {
-                queue.Enqueue(@interface.InterfaceType.Resolve());
+                if (@interface.InterfaceType.Resolve() is { } resolvedInterface)
+                    queue.Enqueue(resolvedInterface);
             }
         }
 
@@ -136,36 +111,30 @@ public static class CecilExtensions
     }
 
     /// <summary>
-    /// Determines whether the specified attribute type is defined.
+    /// 判断成员是否标注了指定特性类型
     /// </summary>
-    /// <param name="member">The member.</param>
-    /// <param name="attributeType">Type of the attribute.</param>
-    /// <returns>
-    ///   <c>true</c> if the specified attribute type is defined; otherwise, <c>false</c>.
-    /// </returns>
+    /// <param name="member">目标成员</param>
+    /// <param name="attributeType">特性类型</param>
+    /// <returns>若存在指定特性则返回 <see langword="true"/>, 否则返回 <see langword="false"/></returns>
     public static bool IsDefined(this IMemberDefinition member, TypeReference attributeType)
     {
         if (member is null)
-        {
             throw new ArgumentNullException(nameof(member));
-        }
 
         return member.HasCustomAttributes
             && member.CustomAttributes.Any(x => x.AttributeType.FullName == attributeType.FullName);
     }
 
     /// <summary>
-    /// Binds the method to the specified generic type.
+    /// 将方法引用绑定到指定的闭合泛型实例类型
     /// </summary>
-    /// <param name="method">The method.</param>
-    /// <param name="genericType">Type of the generic.</param>
-    /// <returns>The method bound to the generic type.</returns>
+    /// <param name="method">目标方法引用</param>
+    /// <param name="genericType">泛型实例类型</param>
+    /// <returns>绑定泛型宿主后的方法引用</returns>
     public static MethodReference Bind(this MethodReference method, GenericInstanceType genericType)
     {
         if (method is null)
-        {
             throw new ArgumentNullException(nameof(method));
-        }
 
         var reference = new MethodReference(method.Name, method.ReturnType, genericType)
         {
@@ -175,118 +144,35 @@ public static class CecilExtensions
         };
 
         foreach (var parameter in method.Parameters)
-        {
             reference.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
-        }
 
         return reference;
     }
 
     /// <summary>
-    /// Binds the generic type definition to a field.
+    /// 将字段引用绑定到泛型类型定义自身的泛型形参实例
     /// </summary>
-    /// <param name="field">The field.</param>
-    /// <param name="genericTypeDefinition">The generic type definition.</param>
-    /// <returns>The field bound to the generic type.</returns>
+    /// <param name="field">目标字段引用</param>
+    /// <param name="genericTypeDefinition">泛型类型定义</param>
+    /// <returns>绑定泛型声明类型后的字段引用</returns>
     public static FieldReference BindDefinition(
         this FieldReference field,
         TypeReference genericTypeDefinition
     )
     {
         if (field is null)
-        {
             throw new ArgumentNullException(nameof(field));
-        }
 
         if (genericTypeDefinition is null)
-        {
             throw new ArgumentNullException(nameof(genericTypeDefinition));
-        }
 
         if (genericTypeDefinition.HasGenericParameters is false)
-        {
             return field;
-        }
 
         var genericDeclaration = new GenericInstanceType(genericTypeDefinition);
         foreach (var parameter in genericTypeDefinition.GenericParameters)
-        {
             genericDeclaration.GenericArguments.Add(parameter);
-        }
 
         return new(field.Name, field.FieldType, genericDeclaration);
-    }
-
-    /// <summary>
-    /// Finds an assembly in a module.
-    /// </summary>
-    /// <param name="currentModule">The current module.</param>
-    /// <param name="assemblyName">Name of the assembly.</param>
-    /// <returns>The assembly if found, null if not.</returns>
-    public static AssemblyNameReference? FindAssembly(
-        this ModuleDefinition currentModule,
-        string assemblyName
-    )
-    {
-        if (currentModule is null)
-        {
-            throw new ArgumentNullException(nameof(currentModule));
-        }
-
-        var assemblyReferences = currentModule.AssemblyReferences;
-
-        return assemblyReferences.SingleOrDefault(x => x.Name == assemblyName);
-    }
-
-    /// <summary>
-    /// Finds a type reference in the module.
-    /// </summary>
-    /// <param name="currentModule">The current module.</param>
-    /// <param name="namespace">The namespace.</param>
-    /// <param name="typeName">Name of the type.</param>
-    /// <param name="scope">The scope.</param>
-    /// <param name="typeParameters">The type parameters.</param>
-    /// <returns>The type reference.</returns>
-    public static TypeReference FindType(
-        this ModuleDefinition currentModule,
-        string @namespace,
-        string typeName,
-        IMetadataScope? scope = null,
-        params string[] typeParameters
-    )
-    {
-        if (typeParameters is null)
-        {
-            throw new ArgumentNullException(nameof(typeParameters));
-        }
-
-        var result = new TypeReference(@namespace, typeName, currentModule, scope);
-        foreach (var typeParameter in typeParameters)
-        {
-            result.GenericParameters.Add(new GenericParameter(typeParameter, result));
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Compares two type references for equality.
-    /// </summary>
-    /// <param name="type">The type.</param>
-    /// <param name="compareTo">The compare to.</param>
-    /// <returns>A value indicating the result of the comparison.</returns>
-    public static bool CompareTo(this TypeReference type, TypeReference compareTo)
-    {
-        if (type is null)
-        {
-            throw new ArgumentNullException(nameof(type));
-        }
-
-        if (compareTo is null)
-        {
-            throw new ArgumentNullException(nameof(compareTo));
-        }
-
-        return type.FullName == compareTo.FullName;
     }
 }

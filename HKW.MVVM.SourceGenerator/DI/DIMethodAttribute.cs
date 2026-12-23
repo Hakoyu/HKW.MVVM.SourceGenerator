@@ -12,10 +12,10 @@ public sealed class DIMethodAttribute : Attribute
     public DIMethodAttribute() { }
 
     /// <inheritdoc/>
-    /// <param name="Order">执行顺序, 数值越小越先执行</param>
-    public DIMethodAttribute(int Order)
+    /// <param name="order">执行顺序, 数值越小越先执行</param>
+    public DIMethodAttribute(int order)
     {
-        this.Order = Order;
+        Order = order;
     }
 
     /// <summary>

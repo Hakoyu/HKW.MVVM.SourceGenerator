@@ -20,6 +20,7 @@ internal sealed record DIConfigurationModel(
     string Name,
     string Accessibility,
     bool IsValid,
+    bool StrictValidation,
     DiagnosticInfo? InvalidDiagnostic
 );
 
@@ -28,6 +29,7 @@ internal sealed record DIConfigurationModel(
 /// </summary>
 internal readonly record struct DIDependencyModel(
     string TypeKey,
+    string TypeDisplayName,
     string TypeGlobalFullName,
     bool IsEnumerable,
     bool IsBuiltIn
@@ -75,13 +77,19 @@ internal sealed record DIRegistrationModel(
 /// </summary>
 internal sealed record DIRegistrationScanModel(
     EquatableArray<DIRegistrationModel> Registrations,
+    EquatableArray<(string ContainingTypeKey, string ServiceTypeKey)> ManualServiceKeys,
     EquatableArray<DiagnosticInfo> Diagnostics
 )
 {
     public static DIRegistrationScanModel Empty { get; } =
-        new(EquatableArray<DIRegistrationModel>.Empty, EquatableArray<DiagnosticInfo>.Empty);
+        new(
+            EquatableArray<DIRegistrationModel>.Empty,
+            EquatableArray<(string, string)>.Empty,
+            EquatableArray<DiagnosticInfo>.Empty
+        );
 
-    public bool IsEmpty => Registrations.IsEmpty && Diagnostics.IsEmpty;
+    public bool IsEmpty =>
+        Registrations.IsEmpty && ManualServiceKeys.IsEmpty && Diagnostics.IsEmpty;
 }
 
 /// <summary>

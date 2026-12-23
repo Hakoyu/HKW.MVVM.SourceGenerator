@@ -6,6 +6,8 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 必须在 FodyPackaging.props 导入前设置, 避免其向 TargetsForTfmSpecificContentInPackage 追加默认的 IncludeFodyFiles -->
+    <SkipPackagingDefaultFiles>true</SkipPackagingDefaultFiles>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/Hakoyu/HKW.MVVM.SourceGenerator</PackageProjectUrl>
     <RepositoryUrl>https://github.com/Hakoyu/HKW.MVVM.SourceGenerator</RepositoryUrl>

@@ -20,12 +20,16 @@ public sealed class DIGenerator : IIncrementalGenerator
         GeneratorContext.ForType<DIGenerator>();
 
     private const string RegistrationsTypeName = "HKW.MVVM.SourceGenerator.DIConfigurationBase";
+    private const string DIConfigurationAttributeName =
+        "HKW.MVVM.SourceGenerator.DIConfigurationAttribute";
     private const string DICustomRegistrarAttributeName =
         "HKW.MVVM.SourceGenerator.DICustomServiceRegistrarAttribute";
     private const string DIConstructorAttributeName =
         "HKW.MVVM.SourceGenerator.DIConstructorAttribute";
     private const string DIPropertyAttributeName = "HKW.MVVM.SourceGenerator.DIPropertyAttribute";
     private const string DIMethodAttributeName = "HKW.MVVM.SourceGenerator.DIMethodAttribute";
+    private const string ServiceCollectionTypeName =
+        "Microsoft.Extensions.DependencyInjection.IServiceCollection";
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -73,14 +77,18 @@ public sealed class DIGenerator : IIncrementalGenerator
         if (node is not InvocationExpressionSyntax invocation)
             return false;
 
-        // 仅筛选泛型调用表达式 (Register<...>() 或自定义泛型注册方法), 过滤绝大多数无关普通调用
-        var hasGenericName = invocation.Expression switch
+        // 筛选泛型调用表达式 (Register<...>(), 自定义泛型注册方法或 services.Add*<...>()), 以及 services.Add(...) 调用
+        var isCandidateShape = invocation.Expression switch
         {
             GenericNameSyntax => true,
             MemberAccessExpressionSyntax { Name: GenericNameSyntax } => true,
+            MemberAccessExpressionSyntax { Name.Identifier.ValueText: var name } => name.StartsWith(
+                "Add",
+                StringComparison.Ordinal
+            ) || name.StartsWith("TryAdd", StringComparison.Ordinal),
             _ => false,
         };
-        if (hasGenericName is false)
+        if (isCandidateShape is false)
             return false;
 
         // 沿父节点确认是否位于 Configure 方法体内
@@ -127,6 +135,11 @@ public sealed class DIGenerator : IIncrementalGenerator
         var namespaceName = symbol.GetNamespaceOrNull();
         var accessibility =
             symbol.DeclaredAccessibility is Accessibility.Public ? "public" : "internal";
+        var strictValidation = symbol
+            .GetFirstAttribute(DIConfigurationAttributeName)
+            .GetInfo(StringComparer.OrdinalIgnoreCase)
+            ?.GetParam<bool>("StrictValidation")
+            ?? false;
 
         return new DIConfigurationModel(
             SymbolKey: symbol.GetGlobalFullName(includeNullability: false),
@@ -135,6 +148,7 @@ public sealed class DIGenerator : IIncrementalGenerator
             Name: symbol.Name,
             Accessibility: accessibility,
             IsValid: isValid,
+            StrictValidation: strictValidation,
             InvalidDiagnostic: invalidDiagnostic
         );
     }
@@ -182,13 +196,36 @@ public sealed class DIGenerator : IIncrementalGenerator
             );
             return new DIRegistrationScanModel(
                 new EquatableArray<DIRegistrationModel>(new[] { registration }),
+                EquatableArray<(string, string)>.Empty,
                 EquatableArray<DiagnosticInfo>.Empty
             );
         }
 
-        var attributeInfo = method.GetFirstAttribute(DICustomRegistrarAttributeName).GetInfo();
+        var attributeInfo = method
+            .GetFirstAttribute(DICustomRegistrarAttributeName)
+            .GetInfo(StringComparer.OrdinalIgnoreCase);
         if (attributeInfo is null)
+        {
+            if (
+                TryExtractManualServiceKey(
+                    context.SemanticModel,
+                    invocation,
+                    method,
+                    cancellationToken,
+                    out var manualServiceKey
+                )
+            )
+            {
+                return new DIRegistrationScanModel(
+                    EquatableArray<DIRegistrationModel>.Empty,
+                    new EquatableArray<(string, string)>(
+                        new[] { (containingTypeKey, manualServiceKey) }
+                    ),
+                    EquatableArray<DiagnosticInfo>.Empty
+                );
+            }
             return DIRegistrationScanModel.Empty;
+        }
 
         var attributeLocation = attributeInfo.Data.GetSafeLocation(invocationLocation);
         var genericNameValues = attributeInfo.GetParams<string>("GenericNames")
@@ -198,6 +235,7 @@ public sealed class DIGenerator : IIncrementalGenerator
         {
             return new DIRegistrationScanModel(
                 EquatableArray<DIRegistrationModel>.Empty,
+                EquatableArray<(string, string)>.Empty,
                 new EquatableArray<DiagnosticInfo>(
                     new[]
                     {
@@ -257,8 +295,177 @@ public sealed class DIGenerator : IIncrementalGenerator
 
         return new DIRegistrationScanModel(
             new EquatableArray<DIRegistrationModel>(registrations),
+            EquatableArray<(string, string)>.Empty,
             new EquatableArray<DiagnosticInfo>(diagnostics)
         );
+    }
+
+    /// <summary>
+    /// 识别 <c>services.AddTransient&lt;T&gt;(...)</c> / <c>services.AddSingleton(typeof(T), ...)</c> 等手动服务集合注册的目标服务类型
+    /// </summary>
+    private static bool TryExtractManualServiceKey(
+        SemanticModel semanticModel,
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        CancellationToken cancellationToken,
+        out string serviceTypeKey
+    )
+    {
+        serviceTypeKey = string.Empty;
+        var reducedFrom = method.ReducedFrom;
+        var receiverType = reducedFrom is not null
+            ? reducedFrom.Parameters[0].Type
+            : method.ContainingType;
+        var isServiceCollectionReceiver =
+            receiverType?.IsName(ServiceCollectionTypeName) is true
+            || (
+                invocation.Expression
+                    is MemberAccessExpressionSyntax { Expression: var receiverExpr }
+                && semanticModel.GetTypeInfo(receiverExpr, cancellationToken).Type
+                    is { } syntaxReceiverType
+                && (
+                    syntaxReceiverType.IsName(ServiceCollectionTypeName)
+                    || (
+                        syntaxReceiverType is INamedTypeSymbol namedSyntaxReceiver
+                        && namedSyntaxReceiver.AllInterfaces.Any(static i =>
+                            i.IsName(ServiceCollectionTypeName)
+                        )
+                    )
+                )
+            );
+        if (isServiceCollectionReceiver is false)
+            return false;
+
+        if (
+            method.Name.StartsWith("Add", StringComparison.Ordinal) is false
+            && method.Name.StartsWith("TryAdd", StringComparison.Ordinal) is false
+        )
+        {
+            return false;
+        }
+
+        // Keyed 服务不能满足普通非 Keyed 构造函数/属性/方法注入依赖
+        if (method.Name.Contains("Keyed"))
+            return false;
+
+        if (method.TypeArguments.Length >= 1)
+        {
+            // TryAddEnumerable<TService>(...) 注册的是集合元素 TService
+            serviceTypeKey = method.TypeArguments[0].GetGlobalFullName(includeNullability: false);
+            return true;
+        }
+
+        // 支持非泛型重载:
+        // 1) services.AddSingleton(typeof(IFoo), ...)
+        // 2) services.Add(ServiceDescriptor.Singleton<IFoo, Foo>(...)) / ServiceDescriptor.Describe(typeof(IFoo), ...)
+        // 3) services.AddSingleton(new FooInstance()) (注意 ReducedFrom 参数含 this IServiceCollection, 实际参数数为 1 时 ReducedFrom.Parameters.Length == 2)
+        var args = invocation.ArgumentList.Arguments;
+        if (args.Count >= 1)
+        {
+            var firstArgExpr = args[0].Expression;
+            if (firstArgExpr is TypeOfExpressionSyntax typeOfSyntax)
+            {
+                if (
+                    semanticModel.GetTypeInfo(typeOfSyntax.Type, cancellationToken).Type is
+                    { } typeofTarget
+                )
+                {
+                    serviceTypeKey = typeofTarget.GetGlobalFullName(includeNullability: false);
+                    return true;
+                }
+            }
+            else if (
+                TryExtractServiceDescriptorServiceKey(
+                    semanticModel,
+                    firstArgExpr,
+                    cancellationToken,
+                    out var descriptorServiceKey
+                )
+            )
+            {
+                serviceTypeKey = descriptorServiceKey;
+                return true;
+            }
+            else if (
+                args.Count == 1
+                && semanticModel.GetTypeInfo(firstArgExpr, cancellationToken).Type is { } argType
+                && argType.IsName("Microsoft.Extensions.DependencyInjection.ServiceDescriptor")
+                    is false
+                && argType
+                    .GetFullName()
+                    .StartsWith("System.Collections.Generic.IEnumerable", StringComparison.Ordinal)
+                    is false
+            )
+            {
+                serviceTypeKey = argType.GetGlobalFullName(includeNullability: false);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryExtractServiceDescriptorServiceKey(
+        SemanticModel semanticModel,
+        ExpressionSyntax expression,
+        CancellationToken cancellationToken,
+        out string serviceTypeKey
+    )
+    {
+        serviceTypeKey = string.Empty;
+        if (expression is InvocationExpressionSyntax descriptorInvocation)
+        {
+            if (
+                semanticModel.GetSymbolInfo(descriptorInvocation, cancellationToken).Symbol
+                    is IMethodSymbol descriptorMethod
+                && descriptorMethod.ContainingType?.IsName(
+                    "Microsoft.Extensions.DependencyInjection.ServiceDescriptor"
+                )
+                    is true
+                && descriptorMethod.Name.Contains("Keyed") is false
+            )
+            {
+                if (descriptorMethod.TypeArguments.Length >= 1)
+                {
+                    serviceTypeKey = descriptorMethod
+                        .TypeArguments[0]
+                        .GetGlobalFullName(includeNullability: false);
+                    return true;
+                }
+                if (
+                    descriptorInvocation.ArgumentList.Arguments.Count >= 1
+                    && descriptorInvocation.ArgumentList.Arguments[0].Expression
+                        is TypeOfExpressionSyntax descTypeOf
+                    && semanticModel.GetTypeInfo(descTypeOf.Type, cancellationToken).Type
+                        is { } descTarget
+                )
+                {
+                    serviceTypeKey = descTarget.GetGlobalFullName(includeNullability: false);
+                    return true;
+                }
+            }
+        }
+        else if (
+            expression is ObjectCreationExpressionSyntax creation
+            && semanticModel
+                .GetTypeInfo(creation, cancellationToken)
+                .Type?.IsName("Microsoft.Extensions.DependencyInjection.ServiceDescriptor")
+                is true
+            && creation.ArgumentList is { Arguments: { Count: >= 2 } creationArgs }
+            && creationArgs[0].Expression is TypeOfExpressionSyntax ctorTypeOf
+            && semanticModel.GetTypeInfo(ctorTypeOf.Type, cancellationToken).Type is { } ctorTarget
+        )
+        {
+            // new ServiceDescriptor(typeof(TService), typeof(TImpl), lifetime) 或 (typeof(TService), instance) 或 (typeof(TService), factory, lifetime)
+            // 排除 4 参数的 Keyed ServiceDescriptor 构造函数
+            if (creationArgs.Count <= 3)
+            {
+                serviceTypeKey = ctorTarget.GetGlobalFullName(includeNullability: false);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static DIRegistrationModel CreateRegistrationModel(
@@ -276,7 +483,8 @@ public sealed class DIGenerator : IIncrementalGenerator
             location,
             DIDescriptors.DuplicateRegistration.Id,
             DIDescriptors.CircularDependency.Id,
-            DIDescriptors.CaptiveScopedDependency.Id
+            DIDescriptors.CaptiveScopedDependency.Id,
+            DIDescriptors.UnregisteredDependency.Id
         );
 
         var factorySuccess = TryCreateFactory(
@@ -330,6 +538,9 @@ public sealed class DIGenerator : IIncrementalGenerator
         var allRegistrations = registrationScans
             .SelectMany(static scan => scan.Registrations)
             .ToArray();
+        var allManualServiceKeys = registrationScans
+            .SelectMany(static scan => scan.ManualServiceKeys)
+            .ToArray();
         var generatedConfigurations = new HashSet<string>(StringComparer.Ordinal);
         var results = ImmutableArray.CreateBuilder<DIConfigurationOutputModel>();
 
@@ -365,11 +576,29 @@ public sealed class DIGenerator : IIncrementalGenerator
                 .ThenBy(static registration => registration.SourceSpanStart)
                 .ToArray();
 
+            var manualServicesForConfig = new HashSet<string>(
+                allManualServiceKeys
+                    .Where(item =>
+                        string.Equals(
+                            item.ContainingTypeKey,
+                            configuration.SymbolKey,
+                            StringComparison.Ordinal
+                        )
+                    )
+                    .Select(static item => item.ServiceTypeKey),
+                StringComparer.Ordinal
+            );
+
             var uniqueRegistrations = FilterDuplicateRegistrations(
                 configurationRegistrations,
                 diagnostics
             );
-            AnalyzeDependencyGraph(uniqueRegistrations, diagnostics);
+            AnalyzeDependencyGraph(
+                configuration,
+                uniqueRegistrations,
+                manualServicesForConfig,
+                diagnostics
+            );
             foreach (var registration in uniqueRegistrations)
             {
                 if (registration.FactoryDiagnostic is not null)
@@ -414,10 +643,19 @@ public sealed class DIGenerator : IIncrementalGenerator
     }
 
     private static void AnalyzeDependencyGraph(
+        DIConfigurationModel configuration,
         List<DIRegistrationModel> registrations,
+        HashSet<string> manualServiceKeys,
         List<DiagnosticInfo> diagnostics
     )
     {
+        var allDeclaredServiceKeys = new HashSet<string>(
+            registrations.Select(static r => r.ServiceTypeKey),
+            StringComparer.Ordinal
+        );
+        foreach (var manualKey in manualServiceKeys)
+            allDeclaredServiceKeys.Add(manualKey);
+
         var nodes = registrations.Where(static r => r.IsConstructible).ToList();
         var nodesByServiceType = new Dictionary<string, List<DIRegistrationModel>>(
             StringComparer.Ordinal
@@ -433,6 +671,34 @@ public sealed class DIGenerator : IIncrementalGenerator
         }
 
         var reported = new HashSet<string>(StringComparer.Ordinal);
+        if (configuration.StrictValidation)
+        {
+            foreach (var node in nodes)
+            {
+                foreach (var dependency in node.Dependencies)
+                {
+                    if (dependency.IsBuiltIn || dependency.IsEnumerable)
+                        continue;
+                    if (allDeclaredServiceKeys.Contains(dependency.TypeKey))
+                        continue;
+
+                    var missingKey =
+                        $"missing:{node.ServiceTypeKey}:{node.ImplementationTypeKey}:{dependency.TypeKey}";
+                    if (reported.Add(missingKey))
+                    {
+                        diagnostics.Add(
+                            node.CreateDiagnosticAtLocation(
+                                DIDescriptors.UnregisteredDependency,
+                                node.ServiceTypeName,
+                                dependency.TypeDisplayName,
+                                configuration.Name
+                            )
+                        );
+                    }
+                }
+            }
+        }
+
         foreach (var node in nodes)
         {
             AnalyzeDependencyNode(
@@ -757,6 +1023,12 @@ public sealed class DIGenerator : IIncrementalGenerator
             StringComparison.Ordinal
         );
 
+    private static bool IsInternalOrPublic(Accessibility accessibility) =>
+        accessibility
+            is Accessibility.Internal
+                or Accessibility.ProtectedOrInternal
+                or Accessibility.Public;
+
     private static bool IsValidConfiguration(INamedTypeSymbol symbol, bool isPartial) =>
         symbol.IsStatic is false
         && symbol.IsAbstract is false
@@ -765,7 +1037,7 @@ public sealed class DIGenerator : IIncrementalGenerator
         && symbol.BaseType?.GetFullName() == RegistrationsTypeName
         && symbol.InstanceConstructors.Any(constructor =>
             constructor.Parameters.Length == 0
-            && constructor.DeclaredAccessibility >= Accessibility.Internal
+            && IsInternalOrPublic(constructor.DeclaredAccessibility)
         )
         && isPartial;
 
@@ -775,14 +1047,28 @@ public sealed class DIGenerator : IIncrementalGenerator
     )
     {
         var constructors = implementationType.InstanceConstructors;
-        // 外部程序集类型无法标注 [DIConstructor], 仅保留对当前程序集可见的构造函数
+        // 外部程序集类型无法通过当前编译控制 [DIConstructor], 仅保留对当前程序集可见的构造函数
         if (implementationType.ContainingAssembly.SymbolEquals(compilation.Assembly) is false)
         {
             return constructors
-                .Where(c => c.IsAccessibleFromAssembly(compilation))
+                .Where(c =>
+                    IsInternalOrPublic(c.DeclaredAccessibility)
+                    && c.IsAccessibleFromAssembly(compilation)
+                )
                 .ToImmutableArray();
         }
-        return constructors;
+
+        // 同程序集类型: 若显式标注了 [DIConstructor] 则保留完整列表交由后续特性与可访问性检查处理;
+        // 若未标注 [DIConstructor], 则自动过滤掉 private / protected 等不可访问辅助构造函数, 与跨程序集行为一致
+        if (constructors.Any(static c => c.HasAttribute(DIConstructorAttributeName)))
+            return constructors;
+
+        return constructors
+            .Where(c =>
+                IsInternalOrPublic(c.DeclaredAccessibility)
+                && c.IsAccessibleFromAssembly(compilation)
+            )
+            .ToImmutableArray();
     }
 
     private static DIDependencyModel GetDependencyModel(ITypeSymbol type)
@@ -800,6 +1086,7 @@ public sealed class DIGenerator : IIncrementalGenerator
                 var targetGlobal = target.GetGlobalFullName(includeNullability: false);
                 return new DIDependencyModel(
                     targetGlobal,
+                    target.GetName(),
                     targetGlobal,
                     IsEnumerable: false,
                     IsBuiltIn: IsBuiltInDependency(target)
@@ -811,6 +1098,7 @@ public sealed class DIGenerator : IIncrementalGenerator
                 var targetGlobal = target.GetGlobalFullName(includeNullability: false);
                 return new DIDependencyModel(
                     targetGlobal,
+                    target.GetName(),
                     targetGlobal,
                     IsEnumerable: true,
                     IsBuiltIn: IsBuiltInDependency(target)
@@ -820,6 +1108,7 @@ public sealed class DIGenerator : IIncrementalGenerator
         var typeGlobal = type.GetGlobalFullName(includeNullability: false);
         return new DIDependencyModel(
             typeGlobal,
+            type.GetName(),
             typeGlobal,
             IsEnumerable: false,
             IsBuiltIn: IsBuiltInDependency(type)
@@ -899,7 +1188,7 @@ public sealed class DIGenerator : IIncrementalGenerator
         }
 
         if (
-            constructor.DeclaredAccessibility < Accessibility.Internal
+            IsInternalOrPublic(constructor.DeclaredAccessibility) is false
             || constructor.IsAccessibleFromAssembly(compilation) is false
         )
         {
@@ -1003,10 +1292,10 @@ public sealed class DIGenerator : IIncrementalGenerator
     ) =>
         property.IsStatic is false
         && property.IsIndexer is false
-        && property.DeclaredAccessibility >= Accessibility.Internal
+        && IsInternalOrPublic(property.DeclaredAccessibility)
         && property.IsAccessibleFromAssembly(compilation)
         && property.SetMethod is not null
-        && property.SetMethod.DeclaredAccessibility >= Accessibility.Internal
+        && IsInternalOrPublic(property.SetMethod.DeclaredAccessibility)
         && property.SetMethod.IsAccessibleFromAssembly(compilation);
 
     /// <summary>
@@ -1060,7 +1349,9 @@ public sealed class DIGenerator : IIncrementalGenerator
             for (var methodIndex = 0; methodIndex < methods.Length; methodIndex++)
             {
                 var method = methods[methodIndex];
-                var attribute = method.GetFirstAttribute(DIMethodAttributeName)?.GetInfo();
+                var attribute = method
+                    .GetFirstAttribute(DIMethodAttributeName)
+                    ?.GetInfo(StringComparer.OrdinalIgnoreCase);
                 if (attribute is null)
                     continue;
 
@@ -1090,7 +1381,7 @@ public sealed class DIGenerator : IIncrementalGenerator
         && method.ReturnsVoid
         && method.IsGenericMethod is false
         && method.MethodKind is MethodKind.Ordinary
-        && method.DeclaredAccessibility >= Accessibility.Internal
+        && IsInternalOrPublic(method.DeclaredAccessibility)
         && method.IsAccessibleFromAssembly(compilation)
         && method.Parameters.All(static parameter => parameter.RefKind is RefKind.None);
 

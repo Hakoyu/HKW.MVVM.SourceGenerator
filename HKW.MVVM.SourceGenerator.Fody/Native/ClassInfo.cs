@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using Fody;
 using Mono.Cecil;
 using Mono.Cecil.Rocks;
 
@@ -20,9 +21,9 @@ internal sealed class ClassInfo
         IsGeneric = Type.HasGenericParameters;
 
         HelperType = type.NestedTypes.SingleOrDefault(x => x.Name == helperObjectName)
-            ?? throw new WeaverException($"Class {type.Name} has no {helperObjectName}");
+            ?? throw new WeavingException($"Class {type.Name} has no {helperObjectName}");
         var helperProperty = type.Properties.SingleOrDefault(x => x.Name == helperPropertyName)
-            ?? throw new WeaverException($"Class {type.Name} has no {helperPropertyName}");
+            ?? throw new WeavingException($"Class {type.Name} has no {helperPropertyName}");
 
         if (IsGeneric)
         {
@@ -32,7 +33,7 @@ internal sealed class ClassInfo
             {
                 if (HelperType.GenericParameters.Count != Type.GenericParameters.Count)
                 {
-                    throw new WeaverException(
+                    throw new WeavingException(
                         $"Generic parameter count mismatch between '{Type.FullName}' ({Type.GenericParameters.Count}) and '{HelperType.FullName}' ({HelperType.GenericParameters.Count})."
                     );
                 }

@@ -7,7 +7,6 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
     <PackageId>HKW.MVVM.SourceGenerator</PackageId>
-    <SkipPackagingDefaultFiles>true</SkipPackagingDefaultFiles>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);IncludeGeneratorAndWeaverPackageFiles</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>

@@ -62,25 +62,43 @@ internal static class NativeExtensions
 }
 
 /// <summary>
-/// 特性参数字典(ParamName, ParamValue)
+/// 特性参数字典 (ParamName, ParamValue), 键名比较不区分大小写
 /// </summary>
 public class AttributeParamDictionary : IDictionary<string, AttributeParam>
 {
-    private readonly Dictionary<string, AttributeParam> _dictionary = [];
+    private readonly Dictionary<string, AttributeParam> _dictionary = new(
+        StringComparer.OrdinalIgnoreCase
+    );
 
     /// <inheritdoc/>
     /// <param name="customAttribute">特性数据</param>
     public AttributeParamDictionary(CustomAttribute customAttribute)
     {
-        // 分析构造, 但 ConstructorArguments 中没有参数名称, 所以从 Resolve 获取参数名称
-        foreach (
-            var (argument, parameter) in customAttribute.ConstructorArguments.Zip(
-                customAttribute.Constructor.Resolve().Parameters,
-                (argument, parameter) => (argument, parameter)
-            )
-        )
+        // 从构造函数元数据解析位置参数名, 并允许后续命名字段/属性覆盖同名项
+        if (customAttribute.Constructor.Resolve() is { } resolvedCtor)
         {
-            _dictionary.Add(parameter.Name, new(argument));
+            var count = Math.Min(
+                customAttribute.ConstructorArguments.Count,
+                resolvedCtor.Parameters.Count
+            );
+            for (var i = 0; i < count; i++)
+            {
+                _dictionary[resolvedCtor.Parameters[i].Name] = new(
+                    customAttribute.ConstructorArguments[i]
+                );
+            }
+        }
+
+        if (customAttribute.HasFields)
+        {
+            foreach (var namedField in customAttribute.Fields)
+                _dictionary[namedField.Name] = new(namedField.Argument);
+        }
+
+        if (customAttribute.HasProperties)
+        {
+            foreach (var namedProperty in customAttribute.Properties)
+                _dictionary[namedProperty.Name] = new(namedProperty.Argument);
         }
     }
 
