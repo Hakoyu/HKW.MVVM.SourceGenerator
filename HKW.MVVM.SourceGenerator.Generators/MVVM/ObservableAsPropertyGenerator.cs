@@ -74,7 +74,10 @@ internal sealed class ObservableAsPropertyGenerator
             MVVMGeneratedMemberModel.CreateMethod(
                 oaphType,
                 oaphInitializeMethodName,
-                new EquatableArray<string>(initializeBody.SplitLine())
+                new EquatableArray<string>(initializeBody.SplitLine()),
+                attributes: new EquatableArray<string>(
+                    new[] { MVVMGeneratedMemberModel.EditorBrowsableNeverAttributeName }
+                )
             )
         );
         _classInfo.InitializeMembers.Add(

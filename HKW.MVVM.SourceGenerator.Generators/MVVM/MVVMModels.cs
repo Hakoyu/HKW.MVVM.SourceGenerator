@@ -60,6 +60,7 @@ internal sealed record MVVMGeneratedMemberModel(
     Accessibility Accessibility,
     bool IsNew,
     string Comment,
+    EquatableArray<string> Attributes,
     string DefaultValue,
     string PropertyGetContent,
     MethodGenerateType MethodGenerateType,
@@ -67,12 +68,16 @@ internal sealed record MVVMGeneratedMemberModel(
     EquatableArray<string> Contents
 )
 {
+    public const string EditorBrowsableNeverAttributeName =
+        "[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]";
+
     public static MVVMGeneratedMemberModel CreateField(
         string typeName,
         string name,
         string defaultValue = "",
         Accessibility accessibility = Accessibility.NotApplicable,
-        bool isNew = false
+        bool isNew = false,
+        EquatableArray<string> attributes = default
     )
     {
         return new MVVMGeneratedMemberModel(
@@ -82,6 +87,7 @@ internal sealed record MVVMGeneratedMemberModel(
             accessibility,
             IsNew: isNew,
             Comment: string.Empty,
+            Attributes: attributes.IsEmpty ? EquatableArray<string>.Empty : attributes,
             DefaultValue: defaultValue,
             PropertyGetContent: string.Empty,
             MethodGenerateType: MethodGenerateType.None,
@@ -96,7 +102,8 @@ internal sealed record MVVMGeneratedMemberModel(
         string getContent,
         Accessibility accessibility = Accessibility.NotApplicable,
         string comment = "",
-        bool isNew = false
+        bool isNew = false,
+        EquatableArray<string> attributes = default
     )
     {
         return new MVVMGeneratedMemberModel(
@@ -106,6 +113,7 @@ internal sealed record MVVMGeneratedMemberModel(
             accessibility,
             IsNew: isNew,
             Comment: comment,
+            Attributes: attributes.IsEmpty ? EquatableArray<string>.Empty : attributes,
             DefaultValue: string.Empty,
             PropertyGetContent: getContent,
             MethodGenerateType: MethodGenerateType.None,
@@ -121,7 +129,8 @@ internal sealed record MVVMGeneratedMemberModel(
         Accessibility accessibility = Accessibility.NotApplicable,
         MethodGenerateType generateType = MethodGenerateType.None,
         EquatableArray<MVVMParameterModel> parameters = default,
-        bool isNew = false
+        bool isNew = false,
+        EquatableArray<string> attributes = default
     )
     {
         return new MVVMGeneratedMemberModel(
@@ -131,6 +140,7 @@ internal sealed record MVVMGeneratedMemberModel(
             accessibility,
             IsNew: isNew,
             Comment: string.Empty,
+            Attributes: attributes.IsEmpty ? EquatableArray<string>.Empty : attributes,
             DefaultValue: string.Empty,
             PropertyGetContent: string.Empty,
             MethodGenerateType: generateType,
@@ -144,10 +154,19 @@ internal sealed record MVVMGeneratedMemberModel(
     /// </summary>
     public IMemberGenerateInfo ToMemberGenerateInfo()
     {
+        List<AttributeGenerateInfo>? attributes = null;
+        if (Attributes.IsEmpty is false)
+        {
+            attributes = new List<AttributeGenerateInfo>(Attributes.Count);
+            foreach (var rawAttribute in Attributes)
+                attributes.Add(AttributeGenerateInfo.FromRaw(rawAttribute));
+        }
+
         if (Kind == MVVMGeneratedMemberKind.Field)
         {
             return new FieldGenerateInfo(TypeName, Name)
             {
+                Attributes = attributes,
                 Accessibility = Accessibility,
                 IsNew = IsNew,
                 Default = DefaultValue,
@@ -159,6 +178,7 @@ internal sealed record MVVMGeneratedMemberModel(
             return new PropertyGenerateInfo(TypeName, Name, new(PropertyGetContent))
             {
                 Comment = Comment,
+                Attributes = attributes,
                 Accessibility = Accessibility,
                 IsNew = IsNew,
             };
@@ -166,6 +186,7 @@ internal sealed record MVVMGeneratedMemberModel(
 
         var method = new MethodGenerateInfo(TypeName, Name, Contents)
         {
+            Attributes = attributes,
             Accessibility = Accessibility,
             IsNew = IsNew,
             GenerateType = MethodGenerateType,

@@ -305,7 +305,10 @@ internal sealed class ClassInfo
                 accessibility: ClassSymbol.IsSealed
                     ? Accessibility.Private
                     : Accessibility.Protected,
-                isNew: HasSameNameBaseType
+                isNew: HasSameNameBaseType,
+                attributes: new EquatableArray<string>(
+                    new[] { MVVMGeneratedMemberModel.EditorBrowsableNeverAttributeName }
+                )
             )
         );
         Members.InsertRange(0, headerMembers);

@@ -82,6 +82,7 @@ public partial class UserViewModel
     private UserViewModelObservableObjectHelper _userViewModelObservableHelper = default!;
     private object? _userViewModelObservableHelperSyncRoot = default;
 
+    [EditorBrowsable(EditorBrowsableState.Never)]
     protected UserViewModelObservableObjectHelper UserViewModelObservableHelper =>
         Volatile.Read(ref _userViewModelObservableHelper)
         ?? LazyInitializer.EnsureInitialized(
@@ -113,6 +114,7 @@ public partial class UserViewModel
     partial void OnNameChanged(string oldValue, string newValue);
 
     // 生成一个类型专用 ObservableHelper
+    [EditorBrowsable(EditorBrowsableState.Never)]
     protected sealed partial class UserViewModelObservableObjectHelper
     {
         private readonly UserViewModel _source;
@@ -274,6 +276,7 @@ public bool IsNameValid => !string.IsNullOrWhiteSpace(Name);
 
 ```csharp
 // 外层类中生成
+[EditorBrowsable(EditorBrowsableState.Never)]
 private bool GetIsNameValid()
 {
     return !string.IsNullOrWhiteSpace(Name);
@@ -377,6 +380,7 @@ public string UpperName =>
 
 ```csharp
 // 外层类中生成
+[EditorBrowsable(EditorBrowsableState.Never)]
 private global::HKW.MVVM.ObservableAsPropertyHelper<string> InitializeUpperNameOAPH()
 {
     return this.WhenAnyValue(x => x.Name)

@@ -29,6 +29,7 @@
 /// 生成代码:
 /// <code><![CDATA[
 /// // 外层类生成计算方法, Fody 将 IsValidName getter 重写为读取 Helper._isValidNameCache
+/// [EditorBrowsable(EditorBrowsableState.Never)]
 /// bool GetIsValidName()
 /// {
 ///     return string.IsNullOrWhiteSpace(Name) is false;

@@ -497,7 +497,10 @@ internal sealed class NotifyPropertyChangeFromGenerator
                     getMethodName,
                     string.IsNullOrWhiteSpace(info.GetMethod)
                         ? EquatableArray<string>.Empty
-                        : new EquatableArray<string>(new[] { info.GetMethod })
+                        : new EquatableArray<string>(new[] { info.GetMethod }),
+                    attributes: new EquatableArray<string>(
+                        new[] { MVVMGeneratedMemberModel.EditorBrowsableNeverAttributeName }
+                    )
                 )
             );
             changedContents.Insert(0, ass);

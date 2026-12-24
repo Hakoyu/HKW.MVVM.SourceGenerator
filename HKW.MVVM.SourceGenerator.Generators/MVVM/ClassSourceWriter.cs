@@ -77,6 +77,7 @@ internal sealed class ClassSourceWriter
     {
         writer.WriteLine();
         writer.WriteLine("/// <inheritdoc/>");
+        writer.WriteLine(MVVMGeneratedMemberModel.EditorBrowsableNeverAttributeName);
         writer.WriteLine(MVVMGenerator.GeneratorContext.GeneratedCodeAttributeName);
         var newModifier = _model.HasSameNameBaseType ? "new " : string.Empty;
         using (

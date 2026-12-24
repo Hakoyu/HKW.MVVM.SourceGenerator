@@ -25,6 +25,7 @@
 ///     [ObservableAsProperty]
 ///     public string FirstName => MyViewModelObservableHelper._firstNameOAPH.Value;
 ///
+///     [EditorBrowsable(EditorBrowsableState.Never)]
 ///     private ObservableAsPropertyHelper<string> InitializeFirstNameOAPH()
 ///     {
 ///         return this.WhenAnyValue(x => x.Name)

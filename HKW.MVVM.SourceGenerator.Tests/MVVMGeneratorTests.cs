@@ -1,4 +1,5 @@
 using System.CodeDom.Compiler;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Reflection;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -63,6 +64,46 @@ public sealed class MVVMGeneratorTests
         var debuggerBrowsables = field.GetCustomAttributes<DebuggerBrowsableAttribute>().ToArray();
         Assert.HasCount(1, debuggerBrowsables);
         Assert.AreEqual(DebuggerBrowsableState.Never, debuggerBrowsables[0].State);
+
+        var getCacheMethod = typeof(TestModel).GetMethod(
+            "GetIsNameValidCacheEnable",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        );
+        Assert.IsNotNull(getCacheMethod);
+        Assert.AreEqual(
+            EditorBrowsableState.Never,
+            getCacheMethod.GetCustomAttribute<EditorBrowsableAttribute>()?.State
+        );
+
+        var initOaphMethod = typeof(TestModel).GetMethod(
+            "InitializeUpperNameOAPH",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        );
+        Assert.IsNotNull(initOaphMethod);
+        Assert.AreEqual(
+            EditorBrowsableState.Never,
+            initOaphMethod.GetCustomAttribute<EditorBrowsableAttribute>()?.State
+        );
+
+        var helperProperty = typeof(TestModel).GetProperty(
+            "TestModelObservableHelper",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        );
+        Assert.IsNotNull(helperProperty);
+        Assert.AreEqual(
+            EditorBrowsableState.Never,
+            helperProperty.GetCustomAttribute<EditorBrowsableAttribute>()?.State
+        );
+
+        var helperType = typeof(TestModel).GetNestedType(
+            "TestModelObservableObjectHelper",
+            BindingFlags.NonPublic
+        );
+        Assert.IsNotNull(helperType);
+        Assert.AreEqual(
+            EditorBrowsableState.Never,
+            helperType.GetCustomAttribute<EditorBrowsableAttribute>()?.State
+        );
     }
 
     [TestMethod]
