@@ -607,6 +607,96 @@ public sealed class MVVMGeneratorTests
         Assert.IsTrue(values.All(static value => value == 42));
         Assert.IsTrue(commands.All(cmd => ReferenceEquals(cmd, commands[0])));
     }
+
+    [TestMethod]
+    public async Task RelayCommand_StaticMethodsAcrossAccessibilitiesAndCanExecuteModes_GenerateBindableInstanceProperties()
+    {
+        StaticRelayCommandViewModel.ResetState();
+        var vmA = new StaticRelayCommandViewModel();
+        var vmB = new StaticRelayCommandViewModel();
+
+        // 验证生成的命令属性均为非静态 public 实例属性, 且多实例持有各自独立的命令实例
+        foreach (
+            var propName in new[]
+            {
+                nameof(StaticRelayCommandViewModel.PrivatePingCommand),
+                nameof(StaticRelayCommandViewModel.ProtectedAddCommand),
+                nameof(StaticRelayCommandViewModel.InternalFormatCommand),
+                nameof(StaticRelayCommandViewModel.PublicGuardedByPropertyCommand),
+                nameof(StaticRelayCommandViewModel.ProtectedInternalGuardedByInstanceMethodCommand),
+                nameof(StaticRelayCommandViewModel.PrivateProtectedCancellableCommand),
+                nameof(StaticRelayCommandViewModel.PrivateProtectedCancellableCancelCommand),
+            }
+        )
+        {
+            var prop = typeof(StaticRelayCommandViewModel).GetProperty(
+                propName,
+                BindingFlags.Public | BindingFlags.Instance
+            );
+            Assert.IsNotNull(prop, $"Expected non-static public property '{propName}'.");
+            Assert.IsFalse(prop.GetMethod!.IsStatic);
+        }
+        Assert.AreNotSame(vmA.PrivatePingCommand, vmB.PrivatePingCommand);
+
+        // 1. private static 无参同步方法
+        vmA.PrivatePingCommand.Execute(null);
+        Assert.AreEqual(1, StaticRelayCommandViewModel.PingCount);
+
+        // 2. protected static 带参同步方法 + private static 带参 CanExecute 方法
+        Assert.IsFalse(vmA.ProtectedAddCommand.CanExecute(-1));
+        Assert.IsTrue(vmA.ProtectedAddCommand.CanExecute(5));
+        vmA.ProtectedAddCommand.Execute(5);
+        Assert.AreEqual(5, StaticRelayCommandViewModel.AccumulatedSum);
+
+        // 3. internal static 带引用类型参数同步方法 + internal static 无参 CanExecute 方法
+        StaticRelayCommandViewModel.AllowGlobalFormat = false;
+        Assert.IsFalse(vmA.InternalFormatCommand.CanExecute("abc"));
+        StaticRelayCommandViewModel.AllowGlobalFormat = true;
+        Assert.IsTrue(vmA.InternalFormatCommand.CanExecute("abc"));
+        vmA.InternalFormatCommand.Execute("abc");
+        Assert.AreEqual("ABC", StaticRelayCommandViewModel.LastFormatted);
+
+        // 4. public static 方法 + 实例可观察属性 CanExecute (验证单实例属性变更仅通知对应实例的命令)
+        var vmACanExecuteChanged = 0;
+        var vmBCanExecuteChanged = 0;
+        vmA.PublicGuardedByPropertyCommand.CanExecuteChanged += (_, _) => vmACanExecuteChanged++;
+        vmB.PublicGuardedByPropertyCommand.CanExecuteChanged += (_, _) => vmBCanExecuteChanged++;
+
+        Assert.IsFalse(vmA.PublicGuardedByPropertyCommand.CanExecute(null));
+        Assert.IsFalse(vmB.PublicGuardedByPropertyCommand.CanExecute(null));
+
+        vmA.IsInstanceEnabled = true;
+        Assert.IsTrue(vmA.PublicGuardedByPropertyCommand.CanExecute(null));
+        Assert.IsFalse(vmB.PublicGuardedByPropertyCommand.CanExecute(null));
+        Assert.AreEqual(1, vmACanExecuteChanged);
+        Assert.AreEqual(0, vmBCanExecuteChanged);
+
+        // 5. protected internal static 方法 + 实例 CanExecute 方法 + [NotifyCanExecuteChangedFor]
+        var instanceMethodGuardChanged = 0;
+        vmA.ProtectedInternalGuardedByInstanceMethodCommand.CanExecuteChanged += (_, _) =>
+            instanceMethodGuardChanged++;
+        Assert.IsFalse(vmA.ProtectedInternalGuardedByInstanceMethodCommand.CanExecute(3));
+        vmA.MinimumThreshold = 2;
+        Assert.AreEqual(1, instanceMethodGuardChanged);
+        Assert.IsTrue(vmA.ProtectedInternalGuardedByInstanceMethodCommand.CanExecute(3));
+        vmA.ProtectedInternalGuardedByInstanceMethodCommand.Execute(3);
+        Assert.AreEqual(3, StaticRelayCommandViewModel.LastThresholdValue);
+
+        // 6. private protected static 异步带参 + CancellationToken + IncludeCancelCommand
+        var started = new TaskCompletionSource();
+        StaticRelayCommandViewModel.AsyncStartedSignal = started;
+        var taskA = vmA.PrivateProtectedCancellableCommand.ExecuteAsync("job-static");
+        await started.Task;
+
+        // vmA 正在执行时, vmB 的同名命令实例不受影响
+        Assert.IsTrue(vmA.PrivateProtectedCancellableCancelCommand.CanExecute(null));
+        Assert.IsTrue(vmB.PrivateProtectedCancellableCommand.CanExecute("other"));
+
+        vmA.PrivateProtectedCancellableCancelCommand.Execute(null);
+        await Assert.ThrowsExactlyAsync<TaskCanceledException>(async () => await taskA);
+        Assert.AreEqual("job-static", StaticRelayCommandViewModel.LastAsyncJobTag);
+        Assert.IsTrue(StaticRelayCommandViewModel.WasAsyncCancelled);
+    }
 }
 
 public partial class DerivedTestModel : AbstractViewModel
@@ -938,6 +1028,80 @@ public partial class AdvancedOaphAndCommandViewModel : ObservableObject
         finally
         {
             Interlocked.Decrement(ref _activeConcurrency);
+        }
+    }
+}
+
+public partial class StaticRelayCommandViewModel : ObservableObject
+{
+    public static int PingCount { get; private set; }
+    public static int AccumulatedSum { get; private set; }
+    public static bool AllowGlobalFormat { get; set; }
+    public static string? LastFormatted { get; private set; }
+    public static int GuardedRunCount { get; private set; }
+    public static int LastThresholdValue { get; private set; }
+    public static string? LastAsyncJobTag { get; private set; }
+    public static bool WasAsyncCancelled { get; private set; }
+    public static TaskCompletionSource? AsyncStartedSignal { get; set; }
+
+    public static void ResetState()
+    {
+        PingCount = 0;
+        AccumulatedSum = 0;
+        AllowGlobalFormat = false;
+        LastFormatted = null;
+        GuardedRunCount = 0;
+        LastThresholdValue = 0;
+        LastAsyncJobTag = null;
+        WasAsyncCancelled = false;
+        AsyncStartedSignal = null;
+    }
+
+    [ObservableProperty]
+    public bool IsInstanceEnabled { get; set; }
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProtectedInternalGuardedByInstanceMethodCommand))]
+    public int MinimumThreshold { get; set; } = 10;
+
+    private static bool CanAddPositive(int value) => value > 0;
+
+    internal static bool CanFormatGlobal() => AllowGlobalFormat;
+
+    private bool MeetsInstanceThreshold(int candidate) => candidate >= MinimumThreshold;
+
+    [RelayCommand]
+    private static void PrivatePing() => PingCount++;
+
+    [RelayCommand(CanExecute = nameof(CanAddPositive))]
+    protected static void ProtectedAdd(int delta) => AccumulatedSum += delta;
+
+    [RelayCommand(CanExecute = nameof(CanFormatGlobal))]
+    internal static void InternalFormat(string text) => LastFormatted = text.ToUpperInvariant();
+
+    [RelayCommand(CanExecute = nameof(IsInstanceEnabled))]
+    public static void PublicGuardedByProperty() => GuardedRunCount++;
+
+    [RelayCommand(CanExecute = nameof(MeetsInstanceThreshold))]
+    protected internal static void ProtectedInternalGuardedByInstanceMethod(int value) =>
+        LastThresholdValue = value;
+
+    [RelayCommand(IncludeCancelCommand = true)]
+    private protected static async Task PrivateProtectedCancellableAsync(
+        string tag,
+        CancellationToken cancellationToken
+    )
+    {
+        LastAsyncJobTag = tag;
+        AsyncStartedSignal?.TrySetResult();
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            WasAsyncCancelled = true;
+            throw;
         }
     }
 }

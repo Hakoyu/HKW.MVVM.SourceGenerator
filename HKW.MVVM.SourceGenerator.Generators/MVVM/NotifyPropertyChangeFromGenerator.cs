@@ -345,6 +345,16 @@ internal sealed class NotifyPropertyChangeFromGenerator
         )
             return null;
         var attributeLocation = attributeData.GetSafeLocation();
+        if (property.IsStatic)
+        {
+            _classInfo.ReportDiagnostic(
+                MVVMDescriptors.StaticPropertyNotSupported,
+                attributeLocation,
+                nameof(MVVMGenerator.NotifyPropertyChangeFromAttribute),
+                property.Name
+            );
+            return null;
+        }
         // 如果有 Set 方法则诊断
         if (property.SetMethod is not null)
         {
@@ -368,7 +378,10 @@ internal sealed class NotifyPropertyChangeFromGenerator
         var validPropertyNames = new HashSet<string>();
         foreach (var name in propertyNames)
         {
-            if (_classInfo.AllPropertyByName.ContainsKey(name) is false)
+            if (
+                _classInfo.AllPropertyByName.TryGetValue(name, out var sourceProperty) is false
+                || sourceProperty.IsStatic
+            )
             {
                 _classInfo.ReportDiagnostic(
                     MVVMDescriptors.NotifyPropertyChangeFromPropertyNotExist,
@@ -415,6 +428,17 @@ internal sealed class NotifyPropertyChangeFromGenerator
         if (attributes.Length == 0)
             return info;
 
+        if (property.IsStatic)
+        {
+            _classInfo.ReportDiagnostic(
+                MVVMDescriptors.StaticPropertyNotSupported,
+                attributes[0].GetSafeLocation(property.GetSafeLocation()),
+                nameof(MVVMGenerator.NotifyPropertyChangedForAttribute),
+                property.Name
+            );
+            return info;
+        }
+
         var validPropertyNames = new HashSet<string>();
         foreach (var attributeData in attributes)
         {
@@ -429,7 +453,10 @@ internal sealed class NotifyPropertyChangeFromGenerator
 
             foreach (var name in propertyNames)
             {
-                if (_classInfo.PropertyByName.TryGetValue(name, out var targetProperty) is false)
+                if (
+                    _classInfo.PropertyByName.TryGetValue(name, out var targetProperty) is false
+                    || targetProperty.IsStatic
+                )
                 {
                     _classInfo.ReportDiagnostic(
                         MVVMDescriptors.NotifyPropertyChangeFromPropertyNotExist,

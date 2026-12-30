@@ -1,6 +1,14 @@
 ﻿; Shipped analyzer releases
 ; https://github.com/dotnet/roslyn-analyzers/blob/main/src/Microsoft.CodeAnalysis.Analyzers/ReleaseTrackingAnalyzers.Help.md
 
+## Release 0.3.1
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+HKWMVVM0020 | HKW.MVVMGenerator | Error | Static property is not supported by MVVM attribute
+
 ## Release 0.3.0
 
 ### New Rules

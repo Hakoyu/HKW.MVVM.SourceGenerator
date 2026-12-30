@@ -312,7 +312,7 @@ public bool IsNameValid => UserViewModelObservableHelper._isNameValidCache;
 
 ## 命令生成
 
-`[RelayCommand]` 应用于方法。方法最多只能有一个参数；下面的输入：
+`[RelayCommand]` 应用于实例方法或任意访问性的 `static` 方法（均生成非静态的公开命令属性以便用于数据绑定）。同步方法最多只能有一个参数；下面的输入：
 
 ```csharp
 [RelayCommand]
@@ -357,9 +357,10 @@ public AsyncRelayCommand RefreshCommand => LazyInitializer.EnsureInitialized(
 
 此外，`[RelayCommand]` 还支持：
 
+- **静态方法支持**：支持在任意访问性的 `static` 方法上标注 `[RelayCommand]`，生成器仍会产出非静态的 `public` 命令属性用于实例绑定；当静态命令未捕获实例成员时，会自动生成 `static` lambda 以消除闭包分配。
 - **异步 `CancellationToken` 与取消命令**：异步 `Task` 方法可声明 `(CancellationToken)` 或 `(T, CancellationToken)` 参数；指定 `IncludeCancelCommand = true` 时额外生成 `ICommand {Name}CancelCommand` 属性（若方法未接收 `CancellationToken` 参数则报告 `HKWMVVM0019`）。
 - **异步执行选项**：支持在异步命令上设置 `AllowConcurrentExecutions = true` 与 `FlowExceptionsToTaskScheduler = true`（若用于同步 `void` 方法则报告 `HKWMVVM0018`）。
-- **方法型 `CanExecute` 与 `[NotifyCanExecuteChangedFor]`**：`CanExecute` 除了指向可观察属性外，也可指向返回 `bool` 的无参或同参方法（签名不匹配时报告 `HKWMVVM0017`），并可在关联可观察属性上通过 `[NotifyCanExecuteChangedFor(nameof(XxxCommand))]` 自动触发 `NotifyCanExecuteChanged()`。
+- **方法型 `CanExecute` 与 `[NotifyCanExecuteChangedFor]`**：`CanExecute` 除了指向可观察属性外，也可指向返回 `bool` 的无参或同参实例/静态方法（签名不匹配时报告 `HKWMVVM0017`），并可在关联可观察属性上通过 `[NotifyCanExecuteChangedFor(nameof(XxxCommand))]` 自动触发 `NotifyCanExecuteChanged()`。
 
 ## 响应式计算属性
 
@@ -617,9 +618,9 @@ public sealed class Greeter
 MVVM：
 
 - 目标类必须继承 `CommunityToolkit.Mvvm.ComponentModel.ObservableObject`，并声明为 `partial`（若为嵌套类，其外层容器类型也须为 `partial`；若类内没有任何需要源生成的 MVVM 成员，则不会生成冗余分部代码或嵌套 Helper）。
-- `[ObservableProperty]` 只能用于自动实现属性（同时具备无自定义方法体的 `get` 与非 `init` 的 `set`）。
-- `[NotifyPropertyChangeFrom]` 和 `[ObservableAsProperty]` 只能用于只读属性，且 `[NotifyPropertyChangeFrom]` 不能形成循环通知依赖。
-- `[RelayCommand]` 标注的方法返回类型只能是 `void` 或非泛型 `Task`；同步方法最多 1 个参数，异步方法支持 `()`、`(CancellationToken)`、`(T)` 或 `(T, CancellationToken)`；方法名若以 `Async` 结尾会自动剥离 `Async` 后缀再拼接 `Command`（且同一类内生成的命令属性名不能重复）；`CanExecute` 需指向当前类或基类中的可观察属性或签名兼容的 `bool` 方法。
+- `[ObservableProperty]` 只能用于非静态自动实现属性（同时具备无自定义方法体的 `get` 与非 `init` 的 `set`；用于 `static` 属性会报告 `HKWMVVM0020`）。
+- `[NotifyPropertyChangeFrom]` 和 `[ObservableAsProperty]` 只能用于非静态只读属性（用于 `static` 属性会报告 `HKWMVVM0020`），且 `[NotifyPropertyChangeFrom]` 不能形成循环通知依赖。
+- `[RelayCommand]` 支持实例方法与任意访问性的 `static` 方法（均生成非静态命令属性），标注的方法返回类型只能是 `void` 或非泛型 `Task`；同步方法最多 1 个参数，异步方法支持 `()`、`(CancellationToken)`、`(T)` 或 `(T, CancellationToken)`；方法名若以 `Async` 结尾会自动剥离 `Async` 后缀再拼接 `Command`（且同一类内生成的命令属性名不能重复）；`CanExecute` 需指向当前类或基类中的可观察属性或签名兼容的 `bool` 方法。
 - 使用 `[ObservableAsProperty]` 时需要引用 `HKW.MVVM`，属性返回值表达式基于语法树解析，必须调用 `ToProperty(...)` 并访问 `.Value`。
 - 必须移除 `CommunityToolkit.Mvvm` 自带的源生成器，否则可能产生重复成员或编译冲突。
 

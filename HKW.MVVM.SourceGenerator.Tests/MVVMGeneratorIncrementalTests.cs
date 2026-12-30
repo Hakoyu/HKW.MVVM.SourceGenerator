@@ -659,10 +659,80 @@ public sealed class MVVMGeneratorIncrementalTests
             """;
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
-        Assert.HasCount(3, result.GetDiagnostics("HKWMVVM0017"));
+        Assert.HasCount(2, result.GetDiagnostics("HKWMVVM0017"));
         Assert.HasCount(3, result.GetDiagnostics("HKWMVVM0018"));
         Assert.HasCount(1, result.GetDiagnostics("HKWMVVM0019"));
         Assert.HasCount(1, result.GetDiagnostics("HKWMVVM0004"));
+    }
+
+    [TestMethod]
+    public void RelayCommand_StaticMethods_EmitNonStaticPropertiesAndStaticLambdasWhenNoInstanceCapture()
+    {
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using CommunityToolkit.Mvvm.Input;
+
+            namespace SampleApp;
+
+            public partial class StaticCommandCodegenVm : ObservableObject
+            {
+                [ObservableProperty]
+                public bool IsReady { get; set; }
+
+                private static bool CanPingStatic() => true;
+
+                private static bool CanSendTextStatic(string text) => text.Length > 0;
+
+                private bool CanExecuteInstance() => IsReady;
+
+                // 混合静态宽类型重载与实例精确类型重载, 验证不会误生成 static lambda 触发 CS8820
+                private static bool MixedCanApply(object? value) => value is not null;
+
+                private bool MixedCanApply(string value) => IsReady && value.Length > 0;
+
+                [RelayCommand]
+                private static void Ping() { }
+
+                [RelayCommand(CanExecute = nameof(CanSendTextStatic))]
+                internal static void SendText(string text) { }
+
+                [RelayCommand(CanExecute = nameof(CanPingStatic), IncludeCancelCommand = true)]
+                protected static Task RunJobAsync(string tag, CancellationToken cancellationToken) =>
+                    Task.CompletedTask;
+
+                [RelayCommand(CanExecute = nameof(CanExecuteInstance))]
+                public static void ExecuteWithInstanceGuard() { }
+
+                [RelayCommand(CanExecute = nameof(MixedCanApply))]
+                private static void ApplyMixed(string value) { }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        result.ThrowIfErrors();
+
+        var classSource = result
+            .GetGeneratedSources()
+            .Single(static kv => kv.Key != "ChangeArgsCache.g.cs")
+            .Value;
+
+        Assert.DoesNotContain("public static global::CommunityToolkit.Mvvm.Input.", classSource);
+        Assert.Contains("static () => new(Ping));", classSource);
+        Assert.Contains(
+            "static () => new(static x => SendText(x!), static x => CanSendTextStatic(x!)));",
+            classSource
+        );
+        Assert.Contains(
+            "static () => new(static (x, ct) => RunJobAsync(x!, ct), static _ => CanPingStatic()));",
+            classSource
+        );
+        Assert.Contains("() => new(ExecuteWithInstanceGuard, CanExecuteInstance));", classSource);
+        Assert.Contains(
+            "() => new(static x => ApplyMixed(x!), x => MixedCanApply(x!)));",
+            classSource
+        );
     }
 
     [TestMethod]
@@ -692,5 +762,47 @@ public sealed class MVVMGeneratorIncrementalTests
 
         var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
         result.AssertHasDiagnostic("HKWMVVM0011", DiagnosticSeverity.Error);
+    }
+
+    [TestMethod]
+    public void Diagnostics_StaticPropertiesWithMvvmAttributesAndCanExecute_ReportHKWMVVM0020AndHKWMVVM0009()
+    {
+        const string source = """
+            using CommunityToolkit.Mvvm.ComponentModel;
+            using CommunityToolkit.Mvvm.Input;
+            using HKW.MVVM;
+            using HKW.MVVM.SourceGenerator;
+
+            namespace SampleApp;
+
+            public partial class StaticPropertyDiagVm : ObservableObject
+            {
+                [ObservableProperty]
+                public string InstanceName { get; set; } = string.Empty;
+
+                [ObservableProperty]
+                public static bool StaticFlag { get; set; }
+
+                [NotifyPropertyChangeFrom(nameof(InstanceName))]
+                public static string StaticSummary => string.Empty;
+
+                [ObservableProperty]
+                [NotifyPropertyChangedFor(nameof(StaticTarget))]
+                public string TriggerProp { get; set; } = string.Empty;
+
+                public static int StaticTarget => 0;
+
+                [NotifyPropertyChangeFrom(nameof(StaticFlag))]
+                public string DependsOnStaticProp => string.Empty;
+
+                [RelayCommand(CanExecute = nameof(StaticFlag))]
+                private static void RunWithStaticPropCanExecute() { }
+            }
+            """;
+
+        var result = TestHelper.RunGenerator<MVVMGenerator>([source], AdditionalReferences);
+        Assert.HasCount(2, result.GetDiagnostics("HKWMVVM0020"));
+        Assert.HasCount(2, result.GetDiagnostics("HKWMVVM0007"));
+        Assert.HasCount(1, result.GetDiagnostics("HKWMVVM0009"));
     }
 }

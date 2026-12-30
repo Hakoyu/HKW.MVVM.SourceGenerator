@@ -37,6 +37,9 @@ internal class ObservablePropertyWeaver
         if (property.IsDefined(_context.ObservablePropertyAttribute) is false)
             return;
 
+        if (ModuleWeaver.IsStaticProperty(property))
+            return;
+
         // 如果没有 SetMethod 或为 init 访问器
         if (property.SetMethod is null || IsInitOnlySetter(property.SetMethod))
         {

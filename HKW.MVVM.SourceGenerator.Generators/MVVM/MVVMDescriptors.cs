@@ -173,4 +173,13 @@ internal static class MVVMDescriptors
         DiagnosticSeverity.Error,
         true
     );
+
+    public static readonly DiagnosticDescriptor StaticPropertyNotSupported = new(
+        "HKWMVVM0020",
+        "Static property is not supported by MVVM attribute",
+        "Attribute '{0}' cannot be applied to static property '{1}'; observable and notification properties must be instance properties",
+        Category,
+        DiagnosticSeverity.Error,
+        true
+    );
 }

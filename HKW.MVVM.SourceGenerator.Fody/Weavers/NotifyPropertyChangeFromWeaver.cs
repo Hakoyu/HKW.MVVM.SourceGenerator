@@ -49,6 +49,9 @@ internal class NotifyPropertyChangeFromWeaver
         if (property.IsDefined(_context.NotifyPropertyChangeFromAttribute) is false)
             return;
 
+        if (ModuleWeaver.IsStaticProperty(property))
+            return;
+
         if (IsCacheEnabled(_context, property) is false)
             return;
 

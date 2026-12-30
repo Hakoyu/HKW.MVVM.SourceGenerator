@@ -41,7 +41,7 @@ internal sealed class ClassInfo
                     methodList.Add(methodSymbol);
                 }
             }
-            else if (member is IPropertySymbol propertySymbol)
+            else if (member is IPropertySymbol { IsIndexer: false } propertySymbol)
             {
                 PropertyByName[propertySymbol.Name] = propertySymbol;
                 AllPropertyByName[propertySymbol.Name] = propertySymbol;
@@ -62,7 +62,7 @@ internal sealed class ClassInfo
             foreach (var member in baseType.GetMembers())
             {
                 if (
-                    member is IPropertySymbol baseProperty
+                    member is IPropertySymbol { IsIndexer: false } baseProperty
                     && baseProperty.IsStatic is false
                     && baseProperty.DeclaredAccessibility != Accessibility.Private
                     && AllPropertyByName.ContainsKey(baseProperty.Name) is false

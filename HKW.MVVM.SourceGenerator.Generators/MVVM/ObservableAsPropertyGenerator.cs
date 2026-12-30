@@ -34,6 +34,17 @@ internal sealed class ObservableAsPropertyGenerator
         )
             return;
 
+        if (propertySymbol.IsStatic)
+        {
+            _classInfo.ReportDiagnostic(
+                MVVMDescriptors.StaticPropertyNotSupported,
+                att.GetSafeLocation(propertySymbol.GetSafeLocation()),
+                nameof(MVVMGenerator.ObservableAsPropertyAttribute),
+                propertySymbol.Name
+            );
+            return;
+        }
+
         // 如果有 Set 方法则报告诊断
         if (propertySymbol.SetMethod is not null)
         {

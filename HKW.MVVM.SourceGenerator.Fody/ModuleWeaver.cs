@@ -40,6 +40,8 @@ public class ModuleWeaver : BaseModuleWeaver
     {
         foreach (var property in type.Properties)
         {
+            if (IsStaticProperty(property))
+                continue;
             if (property.IsDefined(context.ObservablePropertyAttribute))
                 return true;
             if (
@@ -56,6 +58,9 @@ public class ModuleWeaver : BaseModuleWeaver
         }
         return false;
     }
+
+    internal static bool IsStaticProperty(PropertyDefinition property) =>
+        (property.GetMethod?.IsStatic ?? false) || (property.SetMethod?.IsStatic ?? false);
 
     /// <inheritdoc/>
     public override IEnumerable<string> GetAssembliesForScanning()

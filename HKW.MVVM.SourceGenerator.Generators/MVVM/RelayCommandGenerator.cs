@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using HKW.SourceGeneratorUtils;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace HKW.MVVM.SourceGenerator;
 
@@ -18,6 +19,20 @@ internal sealed class RelayCommandGenerator
     }
 
     private readonly ClassInfo _classInfo;
+
+    private bool SupportsStaticLambda =>
+        _classInfo.Compilation is CSharpCompilation { LanguageVersion: >= LanguageVersion.CSharp9 };
+
+    private bool CanUseStaticLambdaForMethod(IMethodSymbol methodSymbol)
+    {
+        if (SupportsStaticLambda is false || methodSymbol.IsStatic is false)
+            return false;
+
+        if (_classInfo.AllMethodsByName.TryGetValue(methodSymbol.Name, out var overloads) is false)
+            return true;
+
+        return overloads.All(static m => m.IsStatic);
+    }
 
     public RelayCommandGenerator(ClassInfo classInfo)
     {
@@ -243,6 +258,7 @@ internal sealed class RelayCommandGenerator
         // 先校验 CanExecute (支持可观察属性或返回 bool 的方法), 避免诊断失败时提前占用命令名称
         string? canExecuteExpression = null;
         string? subscribedCanExecuteProperty = null;
+        var isCanExecuteSafeForStaticLambda = true;
         if (commandInfo.AttributeInfo.TryGetParam<string>("CanExecute", out var canExecuteMember))
         {
             if (
@@ -250,7 +266,8 @@ internal sealed class RelayCommandGenerator
                     commandInfo,
                     canExecuteMember,
                     out canExecuteExpression,
-                    out subscribedCanExecuteProperty
+                    out subscribedCanExecuteProperty,
+                    out isCanExecuteSafeForStaticLambda
                 )
                 is false
             )
@@ -264,12 +281,19 @@ internal sealed class RelayCommandGenerator
         if (shouldEmitCancelCommand)
             _classInfo.GeneratedCommandPropertyNames.Add(cancelPropertyName);
 
+        var isCommandSafeForStaticLambda = CanUseStaticLambdaForMethod(commandInfo.MethodSymbol);
         var (commandType, commandCTOR) = GeneratorCommandType(
             commandInfo,
             canExecuteExpression,
             allowConcurrentExecutions,
-            flowExceptionsToTaskScheduler
+            flowExceptionsToTaskScheduler,
+            isCommandSafeForStaticLambda
         );
+
+        var factoryPrefix =
+            isCommandSafeForStaticLambda && isCanExecuteSafeForStaticLambda
+                ? "static () => "
+                : "() => ";
 
         _classInfo.HelperMembers.Add(
             MVVMGeneratedMemberModel.CreateField(
@@ -283,7 +307,7 @@ internal sealed class RelayCommandGenerator
             MVVMGeneratedMemberModel.CreateProperty(
                 commandType,
                 propertyName,
-                $"=> global::System.Threading.LazyInitializer.EnsureInitialized(ref {_classInfo.HelperPropertyName}.{fieldName}!, () => {commandCTOR}",
+                $"=> global::System.Threading.LazyInitializer.EnsureInitialized(ref {_classInfo.HelperPropertyName}.{fieldName}!, {factoryPrefix}{commandCTOR}",
                 accessibility: Accessibility.Public,
                 comment: BuildInheritDocComment(commandInfo.MethodSymbol)
             )
@@ -324,11 +348,13 @@ internal sealed class RelayCommandGenerator
         RelayCommandInfo commandInfo,
         string canExecuteMember,
         out string? canExecuteExpression,
-        out string? subscribedCanExecuteProperty
+        out string? subscribedCanExecuteProperty,
+        out bool isCanExecuteSafeForStaticLambda
     )
     {
         canExecuteExpression = null;
         subscribedCanExecuteProperty = null;
+        isCanExecuteSafeForStaticLambda = false;
         var attributeLocation = commandInfo.AttributeInfo.Data.GetSafeLocation(
             commandInfo.MethodSymbol.GetSafeLocation()
         );
@@ -354,14 +380,14 @@ internal sealed class RelayCommandGenerator
 
         if (_classInfo.AllMethodsByName.TryGetValue(canExecuteMember, out var candidateMethods))
         {
-            IMethodSymbol? matchedOneArg = null;
+            IMethodSymbol? matchedExactOneArg = null;
+            IMethodSymbol? matchedImplicitOneArg = null;
             IMethodSymbol? matchedZeroArg = null;
 
             foreach (var candidate in candidateMethods)
             {
                 if (
                     candidate.IsGenericMethod
-                    || (commandInfo.MethodSymbol.IsStatic && candidate.IsStatic is false)
                     || candidate.ReturnType.IsSpecialType(SpecialType.System_Boolean) is false
                     || candidate.Parameters.Any(static p => p.RefKind is not RefKind.None)
                 )
@@ -373,38 +399,63 @@ internal sealed class RelayCommandGenerator
                 {
                     matchedZeroArg ??= candidate;
                 }
-                else if (
-                    commandInfo.ArgumentType is not null
-                    && candidate.Parameters.Length == 1
-                    && _classInfo
-                        .Compilation.ClassifyCommonConversion(
-                            commandInfo.ArgumentType,
-                            candidate.Parameters[0].Type
-                        )
-                        .IsImplicit
-                )
+                else if (commandInfo.ArgumentType is not null && candidate.Parameters.Length == 1)
                 {
-                    matchedOneArg ??= candidate;
+                    var candidateParamType = candidate.Parameters[0].Type;
+                    if (
+                        SymbolEqualityComparer.Default.Equals(
+                            commandInfo.ArgumentType,
+                            candidateParamType
+                        )
+                    )
+                    {
+                        matchedExactOneArg ??= candidate;
+                    }
+                    else if (
+                        _classInfo
+                            .Compilation.ClassifyCommonConversion(
+                                commandInfo.ArgumentType,
+                                candidateParamType
+                            )
+                            .IsImplicit
+                    )
+                    {
+                        matchedImplicitOneArg ??= candidate;
+                    }
                 }
             }
 
+            var matchedOneArg = matchedExactOneArg ?? matchedImplicitOneArg;
+            var allCandidatesStatic = candidateMethods.All(static m => m.IsStatic);
+
             if (matchedOneArg is not null)
             {
+                isCanExecuteSafeForStaticLambda =
+                    SupportsStaticLambda && matchedOneArg.IsStatic && allCandidatesStatic;
+                var staticPrefix = isCanExecuteSafeForStaticLambda ? "static " : string.Empty;
                 var argParamType = matchedOneArg.Parameters[0].Type;
                 var invokeArg =
                     argParamType.IsReferenceType
                     && argParamType.NullableAnnotation != NullableAnnotation.Annotated
                         ? "x!"
                         : "x";
-                canExecuteExpression = $"x => {matchedOneArg.Name}({invokeArg})";
+                canExecuteExpression = $"{staticPrefix}x => {matchedOneArg.Name}({invokeArg})";
                 return true;
             }
 
             if (matchedZeroArg is not null)
             {
-                canExecuteExpression = commandInfo.ArgumentType is null
-                    ? matchedZeroArg.Name
-                    : $"_ => {matchedZeroArg.Name}()";
+                isCanExecuteSafeForStaticLambda =
+                    SupportsStaticLambda && matchedZeroArg.IsStatic && allCandidatesStatic;
+                if (commandInfo.ArgumentType is null)
+                {
+                    canExecuteExpression = matchedZeroArg.Name;
+                }
+                else
+                {
+                    var staticPrefix = isCanExecuteSafeForStaticLambda ? "static " : string.Empty;
+                    canExecuteExpression = $"{staticPrefix}_ => {matchedZeroArg.Name}()";
+                }
                 return true;
             }
 
@@ -427,6 +478,9 @@ internal sealed class RelayCommandGenerator
 
     internal static bool IsObservableProperty(ClassInfo classInfo, IPropertySymbol property)
     {
+        if (property.IsStatic)
+            return false;
+
         return classInfo.NotifiedPropertyNames.Contains(property.Name)
             || property
                 .GetAttributes()
@@ -467,7 +521,8 @@ internal sealed class RelayCommandGenerator
         RelayCommandInfo commandInfo,
         string? canExecuteExpression,
         bool allowConcurrentExecutions,
-        bool flowExceptionsToTaskScheduler
+        bool flowExceptionsToTaskScheduler,
+        bool isCommandSafeForStaticLambda
     )
     {
         var inputType = commandInfo.ArgumentType?.GetGlobalFullName(includeNullability: true)
@@ -494,15 +549,18 @@ internal sealed class RelayCommandGenerator
         }
         else
         {
+            var innerStaticPrefix = isCommandSafeForStaticLambda ? "static " : string.Empty;
             var invokeArg =
                 commandInfo.ArgumentType.IsReferenceType
                 && commandInfo.ArgumentType.NullableAnnotation != NullableAnnotation.Annotated
                     ? "x!"
                     : "x";
             if (commandInfo.HasCancellationToken)
-                sb.Append($"(x, ct) => {commandInfo.MethodName}({invokeArg}, ct)");
+                sb.Append(
+                    $"{innerStaticPrefix}(x, ct) => {commandInfo.MethodName}({invokeArg}, ct)"
+                );
             else
-                sb.Append($"x => {commandInfo.MethodName}({invokeArg})");
+                sb.Append($"{innerStaticPrefix}x => {commandInfo.MethodName}({invokeArg})");
         }
 
         if (canExecuteExpression is not null)

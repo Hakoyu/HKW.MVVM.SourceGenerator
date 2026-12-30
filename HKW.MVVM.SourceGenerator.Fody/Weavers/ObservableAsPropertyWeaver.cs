@@ -51,6 +51,9 @@ internal class ObservableAsPropertyWeaver
         if (property.IsDefined(_context.ObservableAsPropertyAttribute) is false)
             return;
 
+        if (ModuleWeaver.IsStaticProperty(property))
+            return;
+
         var genericObservableAsPropertyHelper =
             _context.ObservableAsPropertyHelper!.MakeGenericInstanceType(property.PropertyType);
         var genericObservableAsPropertyHelperGetValue = _context.ModuleDefinition.ImportReference(
